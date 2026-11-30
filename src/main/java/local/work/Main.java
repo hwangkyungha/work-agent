@@ -126,12 +126,12 @@ public final class Main {
                         case "/api/work-days/candidates" -> json(exchange, 200, new WorkLedger(service).activityCandidates(date));
                         case "/api/work-days" -> json(exchange, 200, new WorkLedger(service).reviewRows(date));
                         case "/api/team" -> json(exchange, 200, service.team());
-                        case "/api/team/chat" -> json(exchange, 200, agent.teamMessages(query.getOrDefault("memberId", "")));
+                        case "/api/team/chat" -> json(exchange, 200, ChatMarkdown.history(agent.teamMessages(query.getOrDefault("memberId", ""))));
                         case "/api/reviews" -> json(exchange, 200, reviewMonitor.state());
                         case "/api/jira/issue" -> json(exchange, 200, service.jira.fetchIssue(query.getOrDefault("key", "")));
                         case "/api/jira/issue-search" -> json(exchange, 200, service.jira.searchPlanIssues(query.getOrDefault("q", "")));
                         case "/api/tasks/transitions" -> json(exchange, 200, service.transitions(query.getOrDefault("id", "")));
-                        case "/api/messages" -> json(exchange, 200, store.list("message").stream().filter(n -> Json.text(n, "conversation").equals("web")).toList());
+                        case "/api/messages" -> json(exchange, 200, ChatMarkdown.history(store.list("message").stream().filter(n -> Json.text(n, "conversation").equals("web")).toList()));
                         case "/api/settings" -> json(exchange, 200, Json.obj("workTypes", config.workTypes(), "agentName", config.agentName(), "agentCallName", config.agentCallName(), "engine", config.get("AGENT_ENGINE", "codex"), "slackConfigured", slack.configured(), "slackConnected", slack.connected(), "slackError", slack.lastError(), "jiraConfigured", service.jira.configured(), "calendarConfigured", calendar.configured(), "calendarWritable", calendar.writable(), "briefingTime", config.get("BRIEFING_TIME", "09:00"), "fridayTime", config.get("FRIDAY_REVIEW_TIME", "16:30"), "claudeSessionTime", config.get("CLAUDE_SESSION_TIME", ""), "claudeSession", store.get("scheduled", "claude-session:" + time.today()), "codexSessionTime", config.get("CODEX_SESSION_TIME", ""), "codexSession", store.get("scheduled", "codex-session:" + time.today()), "timezone", "Asia/Seoul"));
                         case "/api/evidence" -> {
                             ObjectNode activity = store.get("activity", query.getOrDefault("id", ""));
@@ -171,8 +171,8 @@ public final class Main {
                         case "/api/reviews/request" -> reviews.request(Json.required(body, "url"), body.path("commentId").asLong(), false, body.path("rerun").asBoolean(), body.path("referenceUrls"), body.path("validation").asBoolean());
                         case "/api/reviews/edit" -> reviews.edit(body);
                         case "/api/reviews/save" -> reviews.savePending(Json.required(body, "id"));
-                        case "/api/chat" -> agent.chat("web", body.path("requestId").asText(UUID.randomUUID().toString()), Json.required(body, "text"));
-                        case "/api/team/chat" -> agent.teamChat(Json.required(body, "memberId"), Json.required(body, "requestId"), Json.required(body, "text"));
+                        case "/api/chat" -> ChatMarkdown.reply(agent.chat("web", body.path("requestId").asText(UUID.randomUUID().toString()), Json.required(body, "text")));
+                        case "/api/team/chat" -> ChatMarkdown.reply(agent.teamChat(Json.required(body, "memberId"), Json.required(body, "requestId"), Json.required(body, "text")));
                         case "/api/tasks" -> service.task(body);
                         case "/api/tasks/status" -> service.changeStatus(body);
                         case "/api/tasks/hide" -> service.hideTask(body);

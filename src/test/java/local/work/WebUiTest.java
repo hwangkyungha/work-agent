@@ -196,6 +196,69 @@ class WebUiTest {
                 "snapshots", List.of(Json.obj("memberId", "first", "from","2026-11-02","to","2026-11-05",
                         "byDay", Map.of("2026-11-02", 5400), "loggedSeconds", 5400, "issues", List.of(work))));
         var messages = new HashMap<String, List<ObjectNode>>();
+    @Test void bothChatViewsRenderSavedAndNewMarkdownWithIndependentlyScrollableTables() throws Exception {
+        String markdown = """
+                ## 업무 통계
+
+                - **등록 시간** 확인
+
+                | 업무 | 시간 | 제품 | 이슈 | 문의 | 검토 | 결과 | 비고 |
+                | --- | ---: | --- | --- | --- | --- | --- | --- |
+                | %s | 2h | 개발 | CT-42 | 1건 | 완료 | 확인 | 없음 |
+
+                <script>window.chatMarkupExecuted = true</script>
+                """.formatted("줄바꿈을 확인할 긴 이슈 이름 ".repeat(8));
+        var saved = ChatMarkdown.history(List.of(
+                Json.obj("role","user","text","**통계 확인**"),
+                Json.obj("role","assistant","text",markdown)));
+        var answer = ChatMarkdown.reply(Json.obj("text",markdown));
+        var team = Json.obj("weekFrom","2026-11-02","weekTo","2026-11-06",
+                "members",List.of(Json.obj("id","first","name","김 팀원")),"snapshots",List.of(),"observations",List.of());
+        page.route("**/api/messages",route->route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody(Json.write(saved))));
+        page.route("**/api/chat",route->route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody(Json.write(answer))));
+        page.route("**/api/team",route->route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody(Json.write(team))));
+        page.route("**/api/team/chat*",route->{
+            Object response=route.request().method().equals("GET")?saved:answer;
+            route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody(Json.write(response)));
+        });
+
+        page.locator("#toggle-chat").click();
+        Locator general=page.locator("#messages");
+        general.locator("table").waitFor();
+        assertEquals("**통계 확인**",general.locator(".user .message-body").innerText());
+        assertEquals("등록 시간",general.locator(".message-body li strong").innerText());
+        page.locator("#chat-text").fill("통계를 다시 확인해 줘.");
+        page.locator("#chat-form button[type='submit']").click();
+        page.waitForCondition(()->general.locator("table").count()==2);
+
+        page.locator("[data-view='team']").click();
+        Locator statistics=page.locator("#team-chat-history");
+        statistics.locator("table").waitFor();
+        assertEquals("업무 통계",statistics.locator(".message-body h2").innerText());
+        page.locator("#team-chat-text").fill("팀원 통계를 확인해 줘.");
+        page.locator("#team-chat-form button[type='submit']").click();
+        page.waitForCondition(()->statistics.locator("table").count()==2);
+
+        page.setViewportSize(390,844);
+        for(Locator history:List.of(general,statistics)){
+            Locator scroll=history.locator(".message-table-scroll").last();
+            assertEquals("0",scroll.getAttribute("tabindex"));
+            assertTrue((Boolean)scroll.evaluate("el=>el.scrollWidth>el.clientWidth"));
+            assertTrue((Boolean)scroll.locator("td").first().evaluate(
+                    "el=>{const range=document.createRange();range.selectNodeContents(el);return range.getClientRects().length>1;}"));
+            scroll.evaluate("el=>el.scrollLeft=el.scrollWidth");
+            assertTrue(((Number)scroll.evaluate("el=>el.scrollLeft")).intValue()>0);
+            assertEquals(0,history.locator(".message-body script").count());
+        }
+        assertTrue((Boolean)page.evaluate("document.documentElement.scrollWidth<=innerWidth"));
+        assertFalse((Boolean)page.evaluate("window.chatMarkupExecuted===true"));
+        String pictures=System.getProperty("work.ui.screenshots","");
+        if(!pictures.isBlank()){
+            Path directory=Files.createDirectories(Path.of(pictures));
+            statistics.locator(".message-table-scroll").last().evaluate("el=>el.scrollLeft=0");
+            page.locator(".team-statistics").screenshot(new Locator.ScreenshotOptions().setPath(directory.resolve("team-markdown-mobile.png")));
+        }
+    }
         messages.put("first",new ArrayList<>(List.of(Json.obj("role","assistant","text","이전 주간 답변"))));
         messages.put("second",new ArrayList<>());
         List<JsonNode> submissions = new ArrayList<>();

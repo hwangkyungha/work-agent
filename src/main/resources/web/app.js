@@ -497,11 +497,13 @@ function updateTeamChat(id,scroll=false) {
   if(view!=='team'||form?.dataset.memberId!==id)return;
   const chat=teamChatState(id),history=$('#team-chat-history');
   const messages=chat.messages||[];
-  const html=messages.map(message=>'<div class="message '+(message.role==='user'?'user':'assistant')+'"><strong>'+
-    (message.role==='user'?'나':esc(settings.agentName))+'</strong>'+esc(message.text)+'</div>').join('');
-  const content=html||(chat.loading?'':'<p class="hint">아직 통계 대화가 없습니다.</p>');
-  if(history.innerHTML!==content)history.innerHTML=content;
-  if(scroll)history.scrollTop=history.scrollHeight;
+  const rendered=chat.loading?'loading':String(messages.length);
+  if(history.dataset.rendered!==rendered){
+    history.replaceChildren(...messages.map(chatMessage));
+    if(!messages.length&&!chat.loading)history.innerHTML='<p class="hint">아직 통계 대화가 없습니다.</p>';
+    history.dataset.rendered=rendered;
+  }
+  if(scroll)scrollChatHistory(history);
   const status=$('#team-chat-status');
   status.classList.toggle('error',!!chat.error);
   status.textContent=chat.error||(chat.pending?'Jira에서 통계를 조회하고 있습니다.':chat.loading?'이전 대화를 불러오고 있습니다.':'');
@@ -524,8 +526,8 @@ async function sendTeamChat(form) {
     const answer=await api('/api/team/chat',{memberId:id,requestId,text});
     if(chat.messages===null){
       try{chat.messages=await api('/api/team/chat?memberId='+encodeURIComponent(id));}
-      catch{chat.messages=[{role:'user',text},{role:'assistant',text:answer.text}];}
-    }else chat.messages.push({role:'user',text},{role:'assistant',text:answer.text});
+      catch{chat.messages=[{role:'user',text},reply];}
+    }else chat.messages.push({role:'user',text},reply);
     if(chat.draft.trim()===text){chat.draft='';const active=$('#team-chat-form');if(active?.dataset.memberId===id)active.elements.text.value='';}
     chat.retry=null;
   }catch(e){chat.error=e.message;chat.retry={id:requestId,text};}
@@ -539,6 +541,7 @@ function renderTeamContent() {
   const buttons=team.members.map(m=>'<button class="member-button '+(m.id===member.id?'active':'')+'" data-member="'+esc(m.id)+'" aria-pressed="'+(m.id===member.id)+'">'+esc(m.name)+'</button>').join('');
   const observations=notes.map(note=>'<div class="observation"><small>'+esc(note.date)+' <span class="tag '+(note.type==='칭찬'?'teal':'blue')+'">'+esc(note.type)+'</span></small><p>'+esc(note.text)+'</p>'+
     (note.followUp?'<small>후속 조치 '+esc(note.followUp)+'</small>':'')+'</div>').join('');
+    const reply={role:'assistant',text:answer.text,renderedHtml:answer.renderedHtml};
   content.className='';
   content.innerHTML='<div class="team-list" role="group" aria-label="팀원 선택">'+buttons+'</div>'+teamWeekSheet(snapshot)+
     '<div class="team-details">'+teamConversationSheet(member)+'<section class="sheet"><div class="sheet-header"><h2>관찰 기록</h2><div class="team-sheet-actions">'+
@@ -795,14 +798,51 @@ document.addEventListener('submit',async event=>{
     }
     if(form.id==='team-chat-form'){await sendTeamChat(form);return;}
     if(form.id==='chat-form'){
-      const text=$('#chat-text').value.trim();if(!text)return;appendMessage('user',text);$('#chat-text').value='';
-      const result=await api('/api/chat',{text,requestId:crypto.randomUUID()});appendMessage('assistant',result.text);await load();
+      const text=$('#chat-text').value.trim();if(!text)return;appendMessage({role:'user',text});$('#chat-text').value='';
+      const result=await api('/api/chat',{text,requestId:crypto.randomUUID()});
+      appendMessage({role:'assistant',text:result.text,renderedHtml:result.renderedHtml});await load();
     }
-  }catch(e){notice(e.message);if(form.id==='chat-form')appendMessage('assistant',e.message);}
+  }catch(e){notice(e.message);if(form.id==='chat-form')appendMessage({role:'assistant',text:e.message});}
   finally{delete form.dataset.saving;if(submit)submit.disabled=false;if(form.id==='worklog-form'&&$('#worklog-form'))updateTotal();}
 });
-function appendMessage(role,text){const node=document.createElement('div');node.className='message '+role;const label=document.createElement('strong');label.textContent=role==='user'?'나':settings?.agentName||'work-agent';node.append(label,document.createTextNode(text));$('#messages').append(node);$('#messages').scrollTop=$('#messages').scrollHeight;}
-$('#toggle-chat').addEventListener('click',async()=>{const body=$('#chat-body');body.hidden=!body.hidden;$('#toggle-chat').textContent=body.hidden?'대화 열기':'대화 접기';$('#toggle-chat').setAttribute('aria-expanded',!body.hidden);if(!body.hidden&&!$('#messages').children.length){try{const messages=await api('/api/messages');messages.slice(-20).forEach(m=>appendMessage(m.role,m.text));}catch(e){notice(e.message);}}});
+function chatMessage({role,text,renderedHtml}){
+  const node=document.createElement('div'),label=document.createElement('span'),body=document.createElement('div');
+  const assistant=role==='assistant';
+  node.className='message '+(assistant?'assistant':'user');
+  label.className='message-author';
+  label.textContent=assistant?(settings?.agentName||'work-agent'):'나';
+  body.className='message-body';
+  if(assistant&&typeof renderedHtml==='string'){
+    const template=document.createElement('template');
+    template.innerHTML=renderedHtml;
+    template.content.querySelectorAll('img').forEach(img=>img.replaceWith(document.createTextNode(img.alt)));
+    template.content.querySelectorAll('table').forEach(table=>{
+      const region=document.createElement('div');
+      region.className='message-table-scroll';
+      region.tabIndex=0;
+      region.setAttribute('role','region');
+      region.setAttribute('aria-label','표 가로 스크롤');
+      table.replaceWith(region);
+      region.append(table);
+    });
+    body.classList.add('message-markdown');
+    body.append(template.content);
+  }else body.textContent=text;
+  node.append(label,body);
+  return node;
+}
+function appendMessage(message){
+  const history=$('#messages');
+  history.append(chatMessage(message));
+  scrollChatHistory(history);
+}
+function scrollChatHistory(history){
+  const last=history.lastElementChild;
+  if(last&&last.offsetHeight>history.clientHeight){
+    history.scrollTop+=last.getBoundingClientRect().top-history.getBoundingClientRect().top;
+  }else history.scrollTop=history.scrollHeight;
+}
+$('#toggle-chat').addEventListener('click',async()=>{const body=$('#chat-body');body.hidden=!body.hidden;$('#toggle-chat').textContent=body.hidden?'대화 열기':'대화 접기';$('#toggle-chat').setAttribute('aria-expanded',!body.hidden);if(!body.hidden&&!$('#messages').children.length){try{const messages=await api('/api/messages');messages.slice(-20).forEach(appendMessage);}catch(e){notice(e.message);}}});
 $('#modal').addEventListener('click',event=>{document.querySelectorAll('.task-picker').forEach(picker=>{if(!picker.contains(event.target))picker.dispatchEvent(new Event('task-picker-close'));});});
 $('#close-modal').addEventListener('click',()=>$('#modal').close());
 $('#refresh').addEventListener('click',async()=>{const b=$('#refresh');b.disabled=true;b.textContent='확인 중…';try{const result=await api('/api/sync',{kind:'all'});await load();const failed=state.sync.filter(s=>s.ok===false);notice(failed.length?'일부 연결을 확인하지 못했습니다. 연결 상태를 확인하세요.':'새 기록을 확인했습니다.');}catch(e){notice(e.message);}finally{b.disabled=false;b.textContent='기록 새로 확인';}});
