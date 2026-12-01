@@ -537,6 +537,7 @@ async function sendTeamChat(form) {
   chat.pending=true;chat.error='';updateTeamChat(id);
   try {
     const answer=await api('/api/team/chat',{memberId:id,requestId,text});
+    const reply={role:'assistant',text:answer.text,renderedHtml:answer.renderedHtml};
     if(chat.messages===null){
       try{chat.messages=await api('/api/team/chat?memberId='+encodeURIComponent(id));}
       catch{chat.messages=[{role:'user',text},reply];}
@@ -554,7 +555,6 @@ function renderTeamContent() {
   const buttons=team.members.map(m=>'<button class="member-button '+(m.id===member.id?'active':'')+'" data-member="'+esc(m.id)+'" aria-pressed="'+(m.id===member.id)+'">'+esc(m.name)+'</button>').join('');
   const observations=notes.map(note=>'<div class="observation"><small>'+esc(note.date)+' <span class="tag '+(note.type==='칭찬'?'teal':'blue')+'">'+esc(note.type)+'</span></small><p>'+esc(note.text)+'</p>'+
     (note.followUp?'<small>후속 조치 '+esc(note.followUp)+'</small>':'')+'</div>').join('');
-    const reply={role:'assistant',text:answer.text,renderedHtml:answer.renderedHtml};
   content.className='';
   content.innerHTML='<div class="team-list" role="group" aria-label="팀원 선택">'+buttons+'</div>'+teamWeekSheet(snapshot)+
     '<div class="team-details">'+teamConversationSheet(member)+'<section class="sheet"><div class="sheet-header"><h2>관찰 기록</h2><div class="team-sheet-actions">'+

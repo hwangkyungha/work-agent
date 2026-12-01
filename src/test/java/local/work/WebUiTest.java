@@ -192,15 +192,6 @@ class WebUiTest {
         page.navigate(ORIGIN); page.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions().setName("오늘 할 일").setExact(true)).waitFor();
     }
     @AfterEach void close() { if (browser != null) browser.close(); if (playwright != null) playwright.close(); }
-    @Test void teamRecordShowsDailyLogsAndRestoresTheSelectedMembersConversation() throws Exception {
-        ObjectNode work = Json.obj("id", "CT-42", "title", "보고서 검토", "issueUrl", "https://jira.example.invalid/browse/CT-42",
-                "byDay", Map.of("2026-11-02", 5400));
-        ObjectNode teamData = Json.obj("weekFrom", "2026-11-02", "weekTo", "2026-11-06",
-                "members", List.of(Json.obj("id","first","name","김 팀원"),Json.obj("id","second","name","박 팀원")),
-                "observations", List.of(Json.obj("memberId","first","date","2026-11-03","type","관찰","text","검토 내용을 공유함")),
-                "snapshots", List.of(Json.obj("memberId", "first", "from","2026-11-02","to","2026-11-05",
-                        "byDay", Map.of("2026-11-02", 5400), "loggedSeconds", 5400, "issues", List.of(work))));
-        var messages = new HashMap<String, List<ObjectNode>>();
     @Test void bothChatViewsRenderSavedAndNewMarkdownWithIndependentlyScrollableTables() throws Exception {
         String markdown = """
                 ## 업무 통계
@@ -264,6 +255,15 @@ class WebUiTest {
             page.locator(".team-statistics").screenshot(new Locator.ScreenshotOptions().setPath(directory.resolve("team-markdown-mobile.png")));
         }
     }
+    @Test void teamRecordShowsDailyLogsAndRestoresTheSelectedMembersConversation() throws Exception {
+        ObjectNode work = Json.obj("id", "CT-42", "title", "보고서 검토", "issueUrl", "https://jira.example.invalid/browse/CT-42",
+                "byDay", Map.of("2026-11-02", 5400));
+        ObjectNode teamData = Json.obj("weekFrom", "2026-11-02", "weekTo", "2026-11-06",
+                "members", List.of(Json.obj("id","first","name","김 팀원"),Json.obj("id","second","name","박 팀원")),
+                "observations", List.of(Json.obj("memberId","first","date","2026-11-03","type","관찰","text","검토 내용을 공유함")),
+                "snapshots", List.of(Json.obj("memberId", "first", "from","2026-11-02","to","2026-11-05",
+                        "byDay", Map.of("2026-11-02", 5400), "loggedSeconds", 5400, "issues", List.of(work))));
+        var messages = new HashMap<String, List<ObjectNode>>();
         messages.put("first",new ArrayList<>(List.of(Json.obj("role","assistant","text","이전 주간 답변"))));
         messages.put("second",new ArrayList<>());
         List<JsonNode> submissions = new ArrayList<>();
