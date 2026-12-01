@@ -153,7 +153,7 @@ class JiraClient {
     List<JsonNode> search(String jql, String fields) throws Exception {
         return search(jql, fields, Integer.MAX_VALUE);
     }
-    List<ObjectNode> searchPlanIssues(String query) throws Exception {
+    List<ObjectNode> searchIssues(String query, boolean includeDone) throws Exception {
         String input = Normalizer.normalize(query, Normalizer.Form.NFC).strip();
         if (input.length() < 2) return List.of();
         if (input.length() > 160) throw new IllegalArgumentException("Jira 검색어는 160자 이내로 입력하세요.");
@@ -162,7 +162,7 @@ class JiraClient {
         if (terms.length() < 2) return List.of();
         String condition = WorkService.ISSUE.matcher(key).matches() ? "key = \"" + key + "\"" : "summary ~ \"" + terms + "\"";
         loadSiteUrl();
-        return search(condition + " AND statusCategory != Done ORDER BY updated DESC", "summary,status,assignee,project,duedate", 20)
+        return search(condition + (includeDone ? "" : " AND statusCategory != Done") + " ORDER BY updated DESC", "summary,status,assignee,project,duedate", 20)
                 .stream().map(this::summarize).toList();
     }
     private List<JsonNode> search(String jql, String fields, int limit) throws Exception {

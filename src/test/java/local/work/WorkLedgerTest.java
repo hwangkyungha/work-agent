@@ -16,6 +16,18 @@ class WorkLedgerTest {
         service = new WorkService(store, new KoreaTime(Clock.fixed(Instant.parse("2026-11-09T00:00:00Z"), ZoneOffset.UTC)), new JiraClient(new Config(temporary.resolve("none"), Map.of())));
     }
     @AfterEach void close() throws Exception { store.close(); }
+    @Test void aJiraIssueOutsideTheTaskListCanBeRecordedOnlyForTheSelectedDay() {
+        WorkLedger ledger = new WorkLedger(service);
+        LocalDate date = service.time.today().minusDays(1);
+        ObjectNode input = Json.obj("date", date.toString(), "title", "완료된 작업", "jiraKey", "CT-427", "outcome", "done");
+        ObjectNode saved = ledger.add(input);
+        assertEquals("jira:CT-427", Json.text(saved, "workId"));
+        assertEquals("CT-427", Json.text(ledger.worklogCandidates(date).getFirst(), "jiraKey"));
+        assertEquals(Json.text(saved, "id"), Json.text(ledger.add(input), "id"));
+        assertEquals(1, ledger.reviewRows(date).size());
+        assertTrue(ledger.reviewRows(service.time.today()).isEmpty());
+        assertTrue(service.tasks().isEmpty());
+    }
     @Test void worklogEditorGetsRetainedPlansAndTheirCurrentOutcomeWithoutChangingPerformedEvidence() {
         LocalDate day = service.time.today();
         String planned = Json.text(service.task(Json.obj("title","확인 전인 계획")),"id");

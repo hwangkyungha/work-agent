@@ -194,6 +194,7 @@ final class WorkService {
         if (input.hasNonNull("id")) row.set("id", input.get("id"));
         String taskId = Json.text(input, "taskId");
         if (!taskId.isBlank()) { ObjectNode task = requiredTask(taskId); row.put("taskId", Json.text(task,"id")).put("jiraKey", Json.text(task, "jiraKey")).put("userLinked", true); }
+        else if (input.path("userLinked").asBoolean() && !Json.text(row, "jiraKey").isBlank()) row.put("userLinked", true);
         stamp(row);
         return store.put("activity", row);
     }

@@ -83,7 +83,8 @@ class WebUiTest {
                     String query=URI.create(route.request().url()).getQuery();
                     ObjectNode matching=Json.obj("id","CT-99","title","다른 담당자의 Jira 업무","product","개발","due","","status","todo","assignee","다른 담당자");
                     content=Json.write(query.equals("q=CT-42")?List.of(Json.obj("id","CT-42","title","CI 보고서 검토","status","todo"))
-                            :query.equals("q=다른 담당자")||query.equals("q=CT-99")?List.of(matching):List.of());
+                            :query.equals("q=다른 담당자")||query.equals("q=CT-99")?List.of(matching)
+                            :query.equals("q=CT2612-427&includeDone=true")?List.of(Json.obj("id","CT2612-427","title","완료된 패키지 테스트","status","done")):List.of());
                 }
                 case "/api/tasks/transitions" -> content = Json.write(Json.obj("current", Json.obj("jiraStatus", "In Progress"), "transitions", List.of(Json.obj("id", "31", "name", "Complete", "to", Json.obj("name", "Done")))));
                 case "/api/tasks/status" -> {
@@ -119,7 +120,7 @@ class WebUiTest {
                     JsonNode body=Json.read(route.request().postData());addedPastWork.add(body);
                     ObjectNode source=pastWorkCandidates.stream().filter(row->Json.text(row,"workId").equals(Json.text(body,"workId"))).findFirst().orElse(null);
                     if(source==null)for(JsonNode task:state.path("tasks"))if(Json.text(task,"id").equals(Json.text(body,"taskId")))source=Json.obj("workId",Json.text(task,"id"),"taskId",Json.text(task,"id"),"title",Json.text(task,"title"),"jiraKey",Json.text(task,"jiraKey"));
-                    if(source==null)source=Json.obj("workId","activity:manual","title",Json.text(body,"title"));
+                    if(source==null){String key=Json.text(body,"jiraKey");source=Json.obj("workId",key.isBlank()?"activity:manual":"jira:"+key,"title",Json.text(body,"title"),"jiraKey",key);}
                     ObjectNode row=source.deepCopy();row.put("date",Json.text(body,"date")).put("outcome",Json.text(body,"outcome")).put("confirmed",true).put("observed",true);
                     String field=Json.text(body,"date").equals(Json.text(state,"date"))?"todayWork":"previousWork";if(!state.has(field))state.set(field,Json.MAPPER.createArrayNode());((ArrayNode)state.path(field)).add(row);
                 }
@@ -910,6 +911,21 @@ class WebUiTest {
     void openPreviousReview() {
         page.locator(".work-reconciliation>.review-summary").click();
         page.locator("[data-review-day='"+Json.text(state,"previousWorkDate")+"']").click();
+    }
+    @Test void completedJiraIssueOutsideTheTaskListCanBeSelectedInPreviousWork() {
+        state.put("previousWorkDate","2026-11-05");
+        page.reload();openPreviousReview();
+        page.locator("#add-previous-work").click();
+        page.locator("#past-work-task-search").fill("CT2612-427");
+        page.getByRole(AriaRole.OPTION,new Page.GetByRoleOptions().setName("CT2612-427 완료된 패키지 테스트")).click();
+        assertEquals("done",page.locator("#past-work-outcome").inputValue());
+        page.locator("#past-work-form [type='submit']").click();
+        page.locator("[data-work-outcome='jira:CT2612-427']").waitFor();
+        assertEquals("CT2612-427",Json.text(addedPastWork.getFirst(),"jiraKey"));
+        assertEquals("2026-11-05",Json.text(addedPastWork.getFirst(),"date"));
+        assertTrue(updates.isEmpty());
+        assertTrue(statusUpdates.isEmpty());
+        assertTrue(planUpdates.isEmpty());
     }
     @Test void previousWorkSharingNoteSavesOnTheSelectedDayWithoutChangingOutcome() {
         state.put("previousWorkDate","2026-11-05");

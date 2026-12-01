@@ -177,16 +177,20 @@ final class WorkLedger {
             String workId=identity.resolve(Json.text(input,"workId")),taskId=identity.resolve(Json.text(input,"taskId"));
             ObjectNode task=taskId.isBlank()?null:service.store.get("task",taskId);
             if(!taskId.isBlank() && task==null)throw new IllegalArgumentException("수행한 업무를 찾지 못했습니다.");
-            ObjectNode existing=day(date).stream().filter(row->(!workId.isBlank() && workId.equals(Json.text(row,"workId"))) || workId.isBlank() && !taskId.isBlank() && taskId.equals(Json.text(row,"taskId"))).findFirst().orElse(null);
+            String jiraKey=WorkService.issue(Json.text(input,"jiraKey"));
+            if(task==null && !jiraKey.isBlank())task=identity.forKey(jiraKey);
+            String linkedTaskId=task==null?"":Json.text(task,"id");
+            ObjectNode existing=day(date).stream().filter(row->!workId.isBlank() ? workId.equals(Json.text(row,"workId"))
+                    : (!linkedTaskId.isBlank() && linkedTaskId.equals(Json.text(row,"taskId"))) || (!jiraKey.isBlank() && jiraKey.equals(Json.text(row,"jiraKey")))).findFirst().orElse(null);
             String id;
             if(existing!=null) {
                 id=Json.text(existing,"workId");
-                if(task!=null && !taskId.equals(Json.text(existing,"taskId"))) {service.linkWork(Json.obj("date",date.toString(),"workId",id,"taskId",taskId));id=taskId;}
+                if(task!=null && !linkedTaskId.equals(Json.text(existing,"taskId"))) {service.linkWork(Json.obj("date",date.toString(),"workId",id,"taskId",linkedTaskId));id=linkedTaskId;}
             } else {
                 if(!workId.isBlank())throw new IllegalArgumentException("추가할 활동을 찾지 못했습니다.");
                 String title=task==null?Json.required(input,"title"):Json.required(task,"title");
-                ObjectNode activity=service.activity(Json.obj("date",date.toString(),"title",title,"taskId",taskId));
-                id=taskId.isBlank()?"activity:"+Json.text(activity,"id"):taskId;
+                ObjectNode activity=service.activity(Json.obj("date",date.toString(),"title",title,"taskId",linkedTaskId,"jiraKey",jiraKey,"userLinked",!jiraKey.isBlank()));
+                id=!linkedTaskId.isBlank()?linkedTaskId:!jiraKey.isBlank()?"jira:"+jiraKey:"activity:"+Json.text(activity,"id");
             }
             ObjectNode entry=Json.obj("date",date.toString(),"workId",id,"outcome",outcome);
             if(input.has("note"))entry.set("note",input.get("note"));

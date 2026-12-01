@@ -10,7 +10,7 @@ const collapsedWorkGroups=new Set();let groupToday=false;
 const worklogEdits=new Map();let worklogFieldId=0;
 let syncingWorklogs=false;const attemptedWorklogWeeks=new Set();
 let reviewState, reviewPoll, reviewRender='',reviewFilter='active';
-let pastWorkCandidates=[],reviewDate='',todayJiraIssue=null;
+let pastWorkCandidates=[],reviewDate='';
 const workDayCache=new Map(),openLedgerDetails=new Set(),teamChats=new Map();
 const sourceName = source => ({claude:'Claude',codex:'Codex',manual:'직접',calendar:'캘린더'}[source] || source);
 const statusName = status => ({'todo':'todo','in-progress':'in-progress','done':'done'}[status] || status);
@@ -304,7 +304,6 @@ function renderToday() {
   <section class="sheet"><div class="sheet-header"><h2>데일리 미팅 자료</h2><button class="text-button" data-report="daily">자료 보기</button></div><div class="sheet-body"><p class="hint">최근 진행한 일과 오늘 계획을 모읍니다. 문제·도움 요청·결정할 사항이 있으면 덧붙이세요.</p><button class="button daily-add" data-open="daily">공유 내용 작성</button></div></section></div></div>`;
 }
 function chooseTodayIssue(){
-  todayJiraIssue=null;
   modal('오늘 할 일에 추가',`<form id="existing-today-form"><div class="field"><label for="today-existing-task">할 일 또는 Jira 이슈 검색</label><select id="today-existing-task" name="taskId" data-task-picker><option value="">업무를 선택하세요</option>${state.tasks.filter(t=>t.status!=='done'&&!planIds.includes(t.id)).map(t=>`<option value="${esc(t.id)}">${esc([t.jiraKey,t.title].filter(Boolean).join(' '))}</option>`).join('')}</select></div><div class="form-actions"><button type="submit" class="button primary">선택한 업무 추가</button></div></form>`);
 }
 function filteredTasks(){const source=filter==='hidden'?state.hiddenTasks:state.tasks;return sortTasks(source.filter(t=>(filter==='hidden'||filter==='all'||(filter==='done'?t.status==='done':t.status!=='done'))&&(!projectFilter||(t.jiraKey?t.jiraKey.split('-')[0]:'local')===projectFilter)&&(!productFilter||t.product===productFilter)&&(!workTypeFilter||t.workType===workTypeFilter)&&(!taskSearch||(t.title+' '+t.jiraKey+' '+workGroup(t)).toLowerCase().includes(taskSearch.toLowerCase()))),taskSort);}
@@ -579,7 +578,9 @@ function taskPickers(root){
     list.setAttribute('aria-label',labels.map(label=>label.textContent).join(' ')+' 검색 결과');
     const options=[...select.options].map(option=>({value:option.value,title:option.textContent}));
     const todayPicker=select.id==='today-existing-task';
-    const localKeys=todayPicker?new Set(allTasks().map(task=>task.jiraKey)):null;
+    const pastPicker=select.id==='past-work-task';
+    const remoteSearch=todayPicker||pastPicker;
+    const localKeys=remoteSearch?new Set(allTasks().map(task=>task.jiraKey)):null;
     let choices=[],active=-1,searchTimer,searchVersion=0;
     function highlight(){
       [...list.children].forEach((node,index)=>{node.classList.toggle('active',index===active);});
@@ -598,16 +599,16 @@ function taskPickers(root){
     function search(){
       const query=input.value.trim(),version=++searchVersion;
       clearTimeout(searchTimer);
-      if(todayPicker){select.value='';todayJiraIssue=null;}
-      if(!todayPicker||!settings.jiraConfigured||query.length<2||query.length>160){show(query);return;}
+      if(todayPicker)select.value='';
+      if(!remoteSearch||!settings.jiraConfigured||query.length<2||query.length>160){show(query);return;}
       show(query,[],'Jira에서도 검색하고 있습니다.');
       const stale=()=>version!==searchVersion||!select.isConnected||!$('#modal').open;
       searchTimer=setTimeout(async()=>{
         if(stale())return;
         try{
-          const issues=await api('/api/jira/issue-search?q='+encodeURIComponent(query));
+          const issues=await api('/api/jira/issue-search?q='+encodeURIComponent(query)+(pastPicker?'&includeDone=true':''));
           if(stale())return;
-          const remote=issues.filter(issue=>!localKeys.has(issue.id)&&issue.status!=='done')
+          const remote=issues.filter(issue=>!localKeys.has(issue.id)&&(pastPicker||issue.status!=='done'))
             .map(issue=>({value:'remote:'+issue.id,title:issue.id+' '+issue.title,issue}));
           show(query,remote);
         }catch{if(!stale())show(query,[],'Jira 검색에 실패했습니다. 잠시 후 다시 검색하세요.');}
@@ -615,13 +616,10 @@ function taskPickers(root){
     }
     function close(){clearTimeout(searchTimer);searchVersion++;popup.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');syncTaskPicker(select);}
     function choose(option){
-      if(todayPicker){
-        todayJiraIssue=option.issue||null;
-        if(option.issue){
-          $('option[data-remote]',select)?.remove();
-          const selected=new Option(option.title,option.value);
-          selected.dataset.remote='true';select.add(selected);
-        }
+      if(option.issue){
+        $('option[data-remote]',select)?.remove();
+        const selected=new Option(option.title,option.value);
+        selected.dataset.remote='true';selected.jiraIssue=option.issue;select.add(selected);
       }
       select.value=option.value;close();select.dispatchEvent(new Event('change',{bubbles:true}));
     }
@@ -748,7 +746,7 @@ document.addEventListener('change',async event=>{
     if(el.dataset.taskStatus&&el.value){const body={id:el.dataset.taskStatus};if(el.dataset.remote==='true')body.transitionId=el.value;else body.status=el.value;el.disabled=true;await api('/api/tasks/status',body);$('#modal').close();await load();notice('업무 상태를 변경했습니다.');}
     if(el.id==='meeting-all-day')meetingTimeFields();
     if(el.id==='link-task')$('#new-linked-task').hidden=!!el.value;
-    if(el.id==='past-work-task'){const form=$('#past-work-form'),task=findTask(el.value);if(task){form.elements.title.value=task.title;form.elements.title.readOnly=true;form.elements.outcome.value=task.status==='done'?'done':'progress';}else{delete form.dataset.workId;form.elements.title.value='';form.elements.title.readOnly=false;}}
+    if(el.id==='past-work-task'){const form=$('#past-work-form'),issue=el.selectedOptions[0]?.jiraIssue,task=issue||findTask(el.value);if(issue||!task)delete form.dataset.workId;form.elements.title.value=task?.title||'';form.elements.title.readOnly=!!task;if(task)form.elements.outcome.value=task.status==='done'?'done':'progress';}
     if(el.dataset.workOutcome){el.disabled=true;await api('/api/work-days',{date:el.dataset.date,workId:el.dataset.workOutcome,outcome:el.value});await load();}
     if(el.id==='work-review-date'&&el.value){reviewDate=el.value;await fetchWorkDay(reviewDate);renderToday();}
     if(el.id==='group-today'){groupToday=el.checked;renderToday();}
@@ -782,7 +780,7 @@ document.addEventListener('submit',async event=>{
     if(form.id==='pr-session-form'){await api('/api/reviews/session',{url:form.dataset.url,sessionId:form.elements.sessionId.value});$('#modal').close();await updateReviews();notice('PR 작업 세션 연결을 저장했습니다.');}
     if(form.id==='review-edit'){await api('/api/reviews/edit',{id:form.dataset.id,findingId:form.dataset.findingId,text:new FormData(form).get('text')});$('#modal').close();await updateReviews();notice('초안을 저장했습니다.');}
     if(form.id==='existing-today-form'){
-      const id=form.elements.taskId.value,issue=todayJiraIssue;
+      const id=form.elements.taskId.value,issue=form.elements.taskId.selectedOptions[0]?.jiraIssue;
       if(!id)throw new Error('추가할 업무를 선택하세요.');
       if(issue)await api('/api/tasks',{title:issue.title,jiraKey:issue.id,product:issue.product,due:issue.due||'',today:true,date:state.date});
       else await api('/api/plan/items',{date:state.date,taskIds:[id]});
@@ -795,7 +793,11 @@ document.addEventListener('submit',async event=>{
     }
     if(form.id==='worklog-favorite-form'){await api('/api/worklogs/favorite',{jiraKey:form.elements.jiraKey.value.trim().toUpperCase(),favorite:true});await load();notice('워크로그 즐겨찾기에 추가했습니다.');}
     if(form.id==='group-form'){const data={taskIds:JSON.parse(form.dataset.taskIds)},group=form.elements.workGroup.value.trim(),type=form.elements.workType.value;if(group!==form.dataset.initialGroup||form.dataset.clearGroup==='true')data.workGroup=group;if(type!=='__keep__')data.workType=type;if(!Object.hasOwn(data,'workGroup')&&!Object.hasOwn(data,'workType'))throw new Error('변경할 묶음이나 업무 성격을 지정하세요.');await api('/api/tasks/group',data);$('#modal').close();await load();notice('선택한 업무의 분류를 변경했습니다.');}
-    if(form.id==='past-work-form'){await api('/api/work-days/add',{date:form.dataset.date,workId:form.dataset.workId||'',taskId:form.elements.taskId.value,title:form.elements.title.value.trim(),outcome:form.elements.outcome.value});$('#modal').close();await load();notice('선택한 날짜의 수행 내용에 추가했습니다.');}
+    if(form.id==='past-work-form'){
+      const select=form.elements.taskId,issue=select.selectedOptions[0]?.jiraIssue;
+      await api('/api/work-days/add',{date:form.dataset.date,workId:form.dataset.workId||'',taskId:issue?'':select.value,jiraKey:issue?.id||'',title:form.elements.title.value.trim(),outcome:form.elements.outcome.value});
+      $('#modal').close();await load();notice('선택한 날짜의 수행 내용에 추가했습니다.');
+    }
     if(form.id==='work-link-form'){const taskId=form.elements.taskId.value;await api('/api/work-links',{date:form.dataset.date,workId:form.dataset.workId,taskId,jiraKey:form.elements.jiraKey.value,create:!taskId});$('#modal').close();await load();notice('활동을 업무에 연결했습니다.');}
     if(form.id==='record-form'){
       const kind=form.dataset.kind,data=Object.fromEntries(new FormData(form));
