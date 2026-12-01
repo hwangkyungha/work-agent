@@ -128,8 +128,12 @@ class WebUiTest {
                     else {
                         JsonNode body=Json.read(route.request().postData());workDayUpdates.add(body);
                         String day=Json.text(body,"date"),workId=Json.text(body,"workId"),outcome=Json.text(body,"outcome");
-                        for(JsonNode row:fixtureWorkDay(day))if(workId.equals(Json.text(row,"workId")))((ObjectNode)row).put("outcome",outcome);
-                        for(JsonNode row:state.path("worklogCandidates"))if(day.equals(Json.text(row,"date"))&&workId.equals(Json.text(row,"workId")))((ObjectNode)row).put("outcome",outcome);
+                        for(JsonNode record:fixtureWorkDay(day))if(workId.equals(Json.text(record,"workId"))){
+                            ObjectNode row=(ObjectNode)record;
+                            if(body.has("outcome"))row.put("outcome",outcome);
+                            if(body.has("shareNote"))row.put("shareNote",Json.text(body,"shareNote"));
+                        }
+                        if(body.has("outcome"))for(JsonNode row:state.path("worklogCandidates"))if(day.equals(Json.text(row,"date"))&&workId.equals(Json.text(row,"workId")))((ObjectNode)row).put("outcome",outcome);
                     }
                 }
                 case "/api/followups/dismiss" -> { String id=Json.required(Json.read(route.request().postData()),"id");ArrayNode remaining=Json.MAPPER.createArrayNode();for(JsonNode row:state.path("followups"))if(!id.equals(Json.text(row,"id")))remaining.add(row);state.set("followups",remaining);for(JsonNode pr:state.path("draftDigest").path("prs"))for(JsonNode proposal:pr.path("suggestions"))if(id.equals(Json.text(proposal,"id")))((ObjectNode)proposal).put("dismissed",true); }
@@ -906,6 +910,24 @@ class WebUiTest {
     void openPreviousReview() {
         page.locator(".work-reconciliation>.review-summary").click();
         page.locator("[data-review-day='"+Json.text(state,"previousWorkDate")+"']").click();
+    }
+    @Test void previousWorkSharingNoteSavesOnTheSelectedDayWithoutChangingOutcome() {
+        state.put("previousWorkDate","2026-11-05");
+        state.set("previousWork",Json.MAPPER.valueToTree(List.of(Json.obj("workId","local","taskId","local","title","검토할 업무","planned",true,"outcome","unconfirmed"))));
+        page.reload();openPreviousReview();
+        Locator action=page.locator("[data-work-note='local']");
+        action.click();
+        Locator note=page.locator("#work-note-text");
+        note.fill("검토 중\n테스트 결과 공유");
+        page.locator("#work-note-form [type='submit']").click();
+        Locator preview=page.locator(".work-day-row .today-sharing p");
+        preview.waitFor();
+        assertEquals("검토 중\n테스트 결과 공유",preview.textContent());
+        assertEquals("2026-11-05",Json.text(workDayUpdates.getFirst(),"date"));
+        assertFalse(workDayUpdates.getFirst().has("outcome"));
+        assertEquals("unconfirmed",page.locator("[data-work-outcome='local']").inputValue());
+        action.click();
+        assertEquals("검토 중\n테스트 결과 공유",note.inputValue());
     }
     @Test void yesterdayStartsWithPlannedWorkAndAddsSelectedCompletedWorkWithoutChangingJira() throws Exception {
         state.put("previousWorkDate","2026-11-05");state.set("previousWork",Json.MAPPER.valueToTree(List.of(Json.obj("workId","local","taskId","local","title","계획만 한 업무","planned",true,"inInitialPlan",true,"inFinalPlan",true,"observed",false,"outcome","unconfirmed"),Json.obj("workId","jira:CT-42","taskId","jira:CT-42","title","두번째 계획","planned",true,"inInitialPlan",true,"inFinalPlan",true,"observed",false,"outcome","unconfirmed"))));

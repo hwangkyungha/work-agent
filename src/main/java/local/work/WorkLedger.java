@@ -48,6 +48,7 @@ final class WorkLedger {
             String id = Json.text(saved, "workId");
             ObjectNode row = rows.computeIfAbsent(id, key -> make(saved, id));
             row.put("outcome", Json.text(saved, "outcome")).put("note", Json.text(saved, "note")).put("confirmed",true);
+            row.put("shareNote", Json.text(saved, "shareNote"));
             if(!Json.text(saved,"title").isBlank())row.put("title",Json.text(saved,"title"));
         }
         addRegisteredWork(date, rows, links);
@@ -200,11 +201,18 @@ final class WorkLedger {
     }
     private ObjectNode recordLocked(JsonNode input) {
         LocalDate date = LocalDate.parse(Json.required(input, "date"));
-        String workId = new TaskIdentity(service.store).resolve(Json.required(input, "workId")), outcome = Json.required(input, "outcome");
-        validateOutcome(outcome);
+        String workId = new TaskIdentity(service.store).resolve(Json.required(input, "workId"));
         ObjectNode current = day(date).stream().filter(row -> workId.equals(Json.text(row, "workId"))).findFirst().orElseThrow(() -> new IllegalArgumentException("수행 내용을 찾지 못했습니다."));
+        String outcome = input.has("shareNote") && !input.has("outcome") ? Json.text(current, "outcome") : Json.required(input, "outcome");
+        validateOutcome(outcome);
+        String shareNote = Json.text(current, "shareNote");
+        if (input.has("shareNote")) {
+            if (!input.path("shareNote").isTextual()) throw new IllegalArgumentException("공유 메모를 입력하세요.");
+            shareNote = Json.text(input, "shareNote");
+            if (shareNote.length() > 2000) throw new IllegalArgumentException("공유 메모는 2,000자까지 작성할 수 있습니다.");
+        }
         ObjectNode row = Json.obj("id", date + ":" + workId, "date", date.toString(), "workId", workId, "taskId", Json.text(current, "taskId"), "title", Json.text(current, "title"), "jiraKey", Json.text(current, "jiraKey"),
-                "outcome", outcome, "note", input.path("note").asText(Json.text(current, "note")), "updatedAt", service.time.instant().toString());
+                "outcome", outcome, "note", input.path("note").asText(Json.text(current, "note")), "shareNote", shareNote, "updatedAt", service.time.instant().toString());
         return service.store.put("workDay", row);
     }
 }

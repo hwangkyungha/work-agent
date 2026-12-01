@@ -104,12 +104,15 @@ final class Reports {
     static String hours(long seconds) { return java.math.BigDecimal.valueOf(seconds).divide(java.math.BigDecimal.valueOf(3600), 2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(); }
     static String stateLabel(String state) { return switch (state) { case "posted" -> "등록 완료"; case "posting", "unknown" -> "결과 확인 필요"; case "failed" -> "등록 실패"; default -> "초안"; }; }
     private void appendPreviousWork(StringBuilder text, LocalDate date) {
-        LinkedHashSet<String> lines = new LinkedHashSet<>();
+        Map<String, Set<String>> lines = new LinkedHashMap<>();
+        Map<String, Set<String>> issueNotes = new HashMap<>();
         Set<String> issues = new HashSet<>();
         List<ObjectNode> previousWork = new WorkLedger(service).reviewRows(date);
         Set<String> performedIssues = new HashSet<>();
         for (ObjectNode work : previousWork) {
-            if (work.path("performed").asBoolean()) performedIssues.add(Json.text(work, "jiraKey"));
+            String key = Json.text(work, "jiraKey"), note = Json.text(work, "shareNote");
+            if (work.path("performed").asBoolean()) performedIssues.add(key);
+            if (!key.isBlank() && !note.isBlank()) issueNotes.computeIfAbsent(key, unused -> new LinkedHashSet<>()).add(note);
         }
         for (ObjectNode work : previousWork) {
             String key = Json.text(work, "jiraKey");
@@ -119,10 +122,17 @@ final class Reports {
             String title = Json.text(work, "title");
             if (title.equals("이름 없는 세션")) title = "";
             if (key.isBlank() && title.isBlank()) continue;
-            if (key.isBlank() || issues.add(key)) lines.add(workTitle(key, title) + (performed ? "" : " (수행 확인 전)"));
+            if (!key.isBlank() && !issues.add(key)) continue;
+            String line = workTitle(key, title) + (performed ? "" : " (수행 확인 전)");
+            Set<String> notes = lines.computeIfAbsent(line, unused -> new LinkedHashSet<>());
+            if (!key.isBlank()) notes.addAll(issueNotes.getOrDefault(key, Set.of()));
+            else if (!Json.text(work, "shareNote").isBlank()) notes.add(Json.text(work, "shareNote"));
         }
         if (lines.isEmpty()) text.append("- 확인된 수행 내용이 없습니다. 어제 계획과 실제 활동을 확인해 주세요.\n");
-        lines.forEach(line -> text.append("- ").append(line).append('\n'));
+        lines.forEach((line, notes) -> {
+            text.append("- ").append(line).append('\n');
+            notes.forEach(note -> note.lines().forEach(part -> text.append("  ").append(part).append('\n')));
+        });
     }
     private static String workTitle(String key, String title) {
         return key.isBlank() || title.startsWith(key) ? title : key + (title.isBlank() ? "" : " " + title);

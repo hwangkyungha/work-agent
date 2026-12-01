@@ -123,7 +123,12 @@ final class TaskIdentity {
             String a=Json.text(first,"outcome"),b=Json.text(next,"outcome");
             if (!a.equals(b) && !a.equals("unconfirmed") && !b.equals("unconfirmed")) throw new IllegalArgumentException(key+"의 "+Json.text(first,"date")+" 수행 상태가 다릅니다. 상태를 확인한 뒤 병합하세요.");
             ObjectNode result=(a.equals("unconfirmed")?next:first).deepCopy();
-            Set<String> notes=new LinkedHashSet<>(List.of(Json.text(first,"note"),Json.text(next,"note")));notes.remove("");result.put("note",String.join("\n",notes));return result;
+            for (String field : List.of("note", "shareNote")) {
+                Set<String> notes = new LinkedHashSet<>(List.of(Json.text(first, field), Json.text(next, field)));
+                notes.remove("");
+                result.put(field, String.join("\n", notes));
+            }
+            return result;
         }
         if (!first.equals(next) && !Json.text(first,"taskId").equals(Json.text(next,"taskId"))) throw new IllegalArgumentException(key+"의 활동 연결이 서로 다릅니다.");
         return first;

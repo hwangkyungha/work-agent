@@ -79,15 +79,39 @@ class DailyBriefingTest {
         ObjectNode removed = service.task(Json.obj("title", "계획에서 뺀 업무"));
         service.plan(Json.obj("date", date, "taskIds", List.of(Json.text(planned, "id"), Json.text(skipped, "id"), Json.text(removed, "id"))));
         service.plan(Json.obj("date", date, "taskIds", List.of(Json.text(planned, "id"), Json.text(skipped, "id"))));
+        new WorkLedger(service).record(Json.obj("date", date, "workId", Json.text(planned, "id"), "shareNote", "공유할 진행 상황"));
         new WorkLedger(service).record(Json.obj("date", date, "workId", Json.text(skipped, "id"), "outcome", "not-started"));
         store.put("workDay", Json.obj("id", "separate-work", "date", date, "workId", "session:claude:extra",
                 "jiraKey", "CTS-1", "title", "수행한 업무", "outcome", "progress"));
         String text = reports.briefing(service.time.today());
-        assertTrue(text.contains("- CTS-1 수행한 업무\n"));
+        assertTrue(text.contains("- CTS-1 수행한 업무\n  공유할 진행 상황\n"));
         assertEquals(1, text.lines().filter(line -> line.startsWith("- CTS-1 ")).count());
         assertFalse(text.contains("수행 확인 전"));
         assertFalse(text.contains("미착수한 업무"));
         assertFalse(text.contains("계획에서 뺀 업무"));
+    }
+    @Test void performedWorkNotesAreSharedUnderTheWorkOnTheSelectedDate() {
+        String date = "2026-11-05";
+        ObjectNode task = service.task(Json.obj("title", "보고서 검토"));
+        String taskId = Json.text(task, "id");
+        service.plan(Json.obj("date", date, "taskIds", List.of(taskId)));
+        WorkLedger ledger = new WorkLedger(service);
+        ObjectNode planned = ledger.record(Json.obj("date", date, "workId", taskId, "shareNote", "초안 확인\n검증 도움 요청"));
+        assertEquals("unconfirmed", Json.text(planned, "outcome"));
+        ObjectNode extra = ledger.add(Json.obj("date", date, "title", "회의 자료 준비", "outcome", "progress", "note", "기존 수행 메모"));
+        ledger.record(Json.obj("date", date, "workId", Json.text(extra, "workId"), "shareNote", "의견 취합 중"));
+        ledger.record(Json.obj("date", date, "workId", Json.text(extra, "workId"), "outcome", "done"));
+        service.plan(Json.obj("date", "2026-11-06", "taskIds", List.of(taskId)));
+        ledger.record(Json.obj("date", "2026-11-06", "workId", taskId, "shareNote", "다른 날짜의 수행 메모"));
+        for (String text : List.of(reports.daily(service.time.today()), reports.briefing(service.time.today()))) {
+            assertTrue(text.contains("- 보고서 검토 (수행 확인 전)\n  초안 확인\n  검증 도움 요청\n"));
+            assertTrue(text.contains("- 회의 자료 준비\n  의견 취합 중\n"));
+            assertFalse(text.contains("기존 수행 메모"));
+            assertFalse(text.contains("다른 날짜의 수행 메모"));
+        }
+        ObjectNode cleared = ledger.record(Json.obj("date", date, "workId", Json.text(extra, "workId"), "shareNote", ""));
+        assertEquals("done", Json.text(cleared, "outcome"));
+        assertFalse(reports.briefing(service.time.today()).contains("의견 취합 중"));
     }
     @Test void sampleRequirementKeysAndAutomatedSessionsNeverBecomeBriefingIssues() {
         session("claude", "sample1", "REQ-001"); session("codex", "sample2", "REQ-002");
