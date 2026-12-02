@@ -37,6 +37,33 @@ class DailyBriefingTest {
         assertTrue(text.contains("팀에 공유할 변경 사항")); assertTrue(text.contains("환경 확인 요청"));
         assertFalse(text.contains("발생한 문제")); assertFalse(text.contains("결정이 필요한 사항"));
     }
+    @Test void plannedTaskNotesFollowTheDateAndTaskInDailyAndBriefing() {
+        LocalDate today = service.time.today(), tomorrow = today.plusDays(1);
+        String first = Json.text(service.task(Json.obj("title","고객 검증","jiraKey","CTS-7")),"id");
+        String second = Json.text(service.task(Json.obj("title","보고서 작성")),"id");
+        service.plan(Json.obj("date",today.toString(),"taskIds",List.of(first,second)));
+        service.plan(Json.obj("date",tomorrow.toString(),"taskIds",List.of(first)));
+        service.dailyNote(Json.obj("text","기존 공유 기록"));
+        service.planNote(Json.obj("date",today.toString(),"taskId",first,"text","샘플 분석 완료\n실행 권한 확인 요청"));
+        service.planNote(Json.obj("date",today.toString(),"taskId",second,"text","초안 검토 요청"));
+        String taskLine = "- 고객 검증 (CTS-7)\n  샘플 분석 완료\n  실행 권한 확인 요청";
+        assertTrue(reports.daily(today).contains(taskLine));
+        assertTrue(reports.briefing(today).contains(taskLine));
+        assertTrue(reports.daily(today).contains("- 보고서 작성\n  초안 검토 요청"));
+        assertFalse(reports.daily(tomorrow).contains("샘플 분석 완료"));
+
+        service.plan(Json.obj("date",today.toString(),"taskIds",List.of(second,first)));
+        assertTrue(reports.daily(today).indexOf("초안 검토 요청") < reports.daily(today).indexOf("샘플 분석 완료"));
+        assertEquals("샘플 분석 완료\n실행 권한 확인 요청",Json.text(service.state(today).path("planNotes"),first));
+        service.plan(Json.obj("date",today.toString(),"taskIds",List.of(second)));
+        assertFalse(reports.daily(today).contains("샘플 분석 완료"));
+        assertThrows(IllegalArgumentException.class,()->service.planNote(Json.obj("date",today.toString(),"taskId",first,"text","잘못된 저장")));
+        service.plan(Json.obj("date",today.toString(),"taskIds",List.of(first,second)));
+        assertTrue(reports.daily(today).contains(taskLine));
+        service.planNote(Json.obj("date",today.toString(),"taskId",first,"text",""));
+        assertFalse(reports.daily(today).contains("샘플 분석 완료"));
+        assertTrue(reports.daily(today).contains("기존 공유 기록"));
+    }
     @Test void performedPlannedAndUnplannedWorkContainsTitlesWithoutAgentMessages() {
         ObjectNode planned = service.task(Json.obj("title", "보고서 기능 검토", "jiraKey", "CTS-1"));
         ObjectNode manual = service.task(Json.obj("title", "팀 회의 준비"));

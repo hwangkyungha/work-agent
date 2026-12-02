@@ -5,13 +5,13 @@ let state, settings, team, view = 'today', filter = 'open', planIds = [], select
 let followToday=true, loading=0, refreshingPage=false;
 let productFilter='',workTypeFilter='';
 let noticeTimer, projectFilter='', taskSearch='', taskSort='priority', todayStatus='open', draggedId='', dragCrossedGroup=false, savingPlan=false, dragOriginY=0, didDrag=false;
-const selectedTasks=new Set(),expandedCandidates=new Map();
+const selectedTasks=new Set();
 const collapsedWorkGroups=new Set();let groupToday=false;
 const worklogEdits=new Map();let worklogFieldId=0;
 let syncingWorklogs=false;const attemptedWorklogWeeks=new Set();
 let reviewState, reviewPoll, reviewRender='',reviewFilter='active';
 let pastWorkCandidates=[],reviewDate='';
-let boardDrag=null, savingBoard=false;
+let boardDrag=null, savingBoard=false, boardWeek='', boardCandidateGroup='recent';
 const workDayCache=new Map(),openLedgerDetails=new Set(),teamChats=new Map();
 const sourceName = source => ({claude:'Claude',codex:'Codex',manual:'직접',calendar:'캘린더'}[source] || source);
 const statusName = status => ({'todo':'todo','in-progress':'in-progress','done':'done'}[status] || status);
@@ -23,7 +23,11 @@ function dayAdd(day, n) {const d = new Date(day + 'T00:00:00Z'); d.setUTCDate(d.
 function monday(day) {return dayAdd(day, -(new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7);}
 function weekday(day) {return new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',weekday:'short'}).format(new Date(day+'T12:00:00+09:00'));}
 function shortDay(day) {return `${Number(day.slice(5,7))}월 ${Number(day.slice(8,10))}일 (${weekday(day)})`;}
-function notice(text) {const el=$('#notice');el.textContent=text;el.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>el.hidden=true,6500);}
+function notice(text,restoreProposal='') {
+  const el=$('#notice');el.textContent=text;
+  if(restoreProposal){const button=document.createElement('button');button.type='button';button.className='button';button.textContent='되돌리기';button.dataset.restoreFollowup=restoreProposal;el.append(' ',button);}
+  el.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>el.hidden=true,6500);
+}
 async function api(path, body) {
   const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data=await response.json(); if(!response.ok) throw Object.assign(new Error(data.error||'요청을 완료하지 못했습니다.'),{status:response.status}); return data;
@@ -78,19 +82,26 @@ async function openStatus(task){
   modal('상태 변경',`<p class="status-task-name">${esc(task.title)}</p><label for="status-choice">${linked?'Jira 상태':'업무 상태'}</label><select id="status-choice" class="task-status" data-task-status="${esc(task.id)}" data-remote="${linked}">${options}</select>`);
   $('#status-choice').focus();
 }
-function taskRow(task,index,controls='') {
+function taskRow(task,index,controls='',extra='') {
   const createdSort=(view==='today'?state.planSort:taskSort)?.startsWith('created-');
-  return `<div class="task-row ${task.status==='done'?'done':''} ${predecessors(task).length?'has-predecessors':''}"><div class="task-detail"><div class="task-heading"><button type="button" class="task-title" data-edit-task="${esc(task.id)}" aria-label="${esc(task.title)} 수정">${esc(task.title)}</button><button type="button" class="status-button status-${esc(task.status)}" data-open-status="${esc(task.id)}" aria-label="${esc(task.title)} 상태 변경" ${task.hidden?'disabled':''}><span class="status-dot"></span>${esc(task.jiraStatus||statusName(task.status))}</button></div><small><span>${esc(task.product||'미분류')}</span>${task.workType?`<span>${esc(task.workType)}</span>`:''}${issueLink(task.jiraKey,task.issueUrl)}${view==='today'&&!groupToday&&workGroup(task)?`<span class="today-work-group">묶음 · ${esc(workGroup(task))}</span>`:''}${task.lastWorkedAt?`<span>최근 작업 ${esc(shortDay(task.lastWorkedDate||task.lastWorkedAt.slice(0,10)))}</span>`:''}${task.due?`<span class="${task.due<state.date?'error':''}">마감 ${esc(task.due)}</span>`:''}${createdSort&&task.createdAt?`<span>생성 ${esc(new Date(task.createdAt).toLocaleDateString('ko-KR',{timeZone:'Asia/Seoul'}))}</span>`:''}${task.important?'<span class="tag blue">중요</span>':''}${task.urgent?'<span class="tag amber">긴급</span>':''}</small>${dependencyInfo(task)}</div>${controls}</div>`;
+  return `<div class="task-row ${task.status==='done'?'done':''} ${predecessors(task).length?'has-predecessors':''}"><div class="task-detail"><div class="task-heading"><button type="button" class="task-title" data-edit-task="${esc(task.id)}" aria-label="${esc(task.title)} 수정">${esc(task.title)}</button><button type="button" class="status-button status-${esc(task.status)}" data-open-status="${esc(task.id)}" aria-label="${esc(task.title)} 상태 변경" ${task.hidden?'disabled':''}><span class="status-dot"></span>${esc(task.jiraStatus||statusName(task.status))}</button></div><small><span>${esc(task.product||'미분류')}</span>${task.workType?`<span>${esc(task.workType)}</span>`:''}${issueLink(task.jiraKey,task.issueUrl)}${view==='today'&&!groupToday&&workGroup(task)?`<span class="today-work-group">묶음 · ${esc(workGroup(task))}</span>`:''}${task.lastWorkedAt?`<span>최근 작업 ${esc(shortDay(task.lastWorkedDate||task.lastWorkedAt.slice(0,10)))}</span>`:''}${task.due?`<span class="${task.due<state.date?'error':''}">마감 ${esc(task.due)}</span>`:''}${createdSort&&task.createdAt?`<span>생성 ${esc(new Date(task.createdAt).toLocaleDateString('ko-KR',{timeZone:'Asia/Seoul'}))}</span>`:''}${task.important?'<span class="tag blue">중요</span>':''}${task.urgent?'<span class="tag amber">긴급</span>':''}</small>${dependencyInfo(task)}${extra}</div>${controls}</div>`;
 }
 function groupedActivities(groups) {
   if(!groups.length)return empty('수집된 작업 근거가 없습니다.','필요한 Jira 이슈와 시간을 직접 입력할 수 있습니다.');
   return groups.map(g=>`<article class="activity-group"><h3>${issueLink(g.jiraKey)} ${esc(g.title===g.jiraKey?'':g.title)}</h3>${g.summary?`<p>${esc(g.summary)}</p>`:''}<small>메시지 ${g.messageCount}개 (사용자 ${g.userMessages} / 응답 ${g.assistantMessages}) · 세션 ${g.sessionCount}개${g.activityCount?' · 활동 기록 '+g.activityCount+'건':''}</small>${g.sessions?.length?`<details><summary>세션 보기</summary>${g.sessions.map(x=>`<p>${esc(sourceName(x.source))} · ${esc(x.name)} <small>메시지 ${x.messageCount}개</small></p>`).join('')}</details>`:''}</article>`).join('');
 }
+function statePath(date){
+  const params=new URLSearchParams();
+  if(date)params.set('date',date);
+  if(boardWeek)params.set('boardDate',boardWeek);
+  return '/api/state'+(params.size?'?'+params:'');
+}
+const actualToday=()=>state.now?.slice(0,10)||state.date;
 async function load() {
   const date=$('#selected-date').value;
   loading++;
   try {
-    const [next,nextSettings]=await Promise.all([api('/api/state'+(date?'?date='+date:'')),api('/api/settings')]);
+    const [next,nextSettings]=await Promise.all([api(statePath(date)),api('/api/settings')]);
     settings=nextSettings;
     await showState(next);
   } finally { loading--; }
@@ -219,10 +230,19 @@ function sortTasks(tasks,sort){return [...tasks].sort((a,b)=>{
   return sort==='due'?(a.due||'9999').localeCompare(b.due||'9999')||priority(a)-priority(b):sort==='priority'?priority(a)-priority(b)||(a.due||'9999').localeCompare(b.due||'9999'):0;
 });}
 function todayList(){return state.plan.filter(t=>todayStatus==='all'||(todayStatus==='done'?t.status==='done':t.status!=='done'));}
-function todayRow(task){return `<div class="today-task" data-today-id="${esc(task.id)}"><button class="drag-handle" data-drag-task="${esc(task.id)}" aria-label="${esc(task.title)} 순서 이동" title="드래그하여 이동 · 키보드 Alt+위/아래">⠿</button>${taskRow(task,0,`<div class="row-actions"><button class="icon-button today-remove" data-today-remove="${esc(task.id)}" aria-label="${esc(task.title)} 오늘 할 일에서 제외" title="오늘 할 일에서 제외">×</button></div>`)}</div>`;}
+function planNoteFor(taskId){return Object.hasOwn(state.planNotes||{},taskId)?state.planNotes[taskId]:'';}
 function sharingNote(title,note,attributes){
   const label=note?'공유 메모 수정':'공유 메모 작성';
   return `<div class="today-sharing">${note?`<p>${esc(note)}</p>`:''}<button type="button" class="text-button" ${attributes} aria-label="${esc(title)} ${label}">${label}</button></div>`;
+}
+function todayRow(task){
+  const sharing=sharingNote(task.title,planNoteFor(task.id),`data-plan-note="${esc(task.id)}"`);
+  return `<div class="today-task" data-today-id="${esc(task.id)}"><button class="drag-handle" data-drag-task="${esc(task.id)}" aria-label="${esc(task.title)} 순서 이동" title="드래그하여 이동 · 키보드 Alt+위/아래">⠿</button>${taskRow(task,0,`<div class="row-actions"><button class="icon-button today-remove" data-today-remove="${esc(task.id)}" aria-label="${esc(task.title)} 오늘 할 일에서 제외" title="오늘 할 일에서 제외">×</button></div>`,sharing)}</div>`;
+}
+function openPlanNote(taskId){
+  const task=state.plan.find(item=>item.id===taskId);
+  if(!task)return;
+  openSharingNote(task,planNoteFor(taskId),'plan-note-form',`data-date="${esc(state.date)}" data-task-id="${esc(taskId)}"`,`${shortDay(state.date)} 데일리 미팅 자료와 브리핑에 표시됩니다.`);
 }
 function openSharingNote(item,note,formId,attributes,hint){
   const textId=formId.replace(/-form$/,'-text');
@@ -234,16 +254,16 @@ function sideSheet(title,actions,content,blank=false){
   return blank?`<details class="sheet empty-sheet"><summary class="sheet-header">${header}</summary><div class="sheet-body">${content}</div></details>`:`<section class="sheet"><div class="sheet-header">${header}</div><div class="sheet-body">${content}</div></section>`;
 }
 function proposalButton(proposal,label='오늘 할 일에 추가'){const task=proposal?.acceptedTaskId?findTask(proposal.acceptedTaskId):null,selected=task&&(task.status==='done'||planIds.includes(task.id));return proposal&&!proposal.dismissed?`<button class="button" data-accept-followup="${esc(proposal.id)}" ${selected?'disabled':''}>${selected?(task.status==='done'?'완료한 업무':'오늘 등록됨'):label}</button>${!proposal.acceptedTaskId&&proposal.kind==='followup'?`<button class="text-button" data-dismiss-followup="${esc(proposal.id)}">제안 제외</button>`:''}`:'';}
-function proposalReason(proposal){
+function proposalReason(proposal,label='제안 근거'){
   const key='proposal:'+proposal.id;
-  return proposal.reason?`<details class="proposal-evidence" data-ledger-detail="${esc(key)}" ${openLedgerDetails.has(key)?'open':''}><summary>제안 근거</summary><p>${esc(proposal.reason)}</p></details>`:'';
+  return proposal.reason?`<details class="proposal-evidence" data-ledger-detail="${esc(key)}" ${openLedgerDetails.has(key)?'open':''}><summary>${label}</summary><p>${esc(proposal.reason)}</p></details>`:'';
 }
-function draftFollowupGroup(proposals,key,label,showPrLink=false){
+function draftFollowupGroup(proposals,key,label){
   if(!proposals.length)return '';
   return `<details class="draft-followups" data-ledger-detail="${esc(key)}" ${openLedgerDetails.has(key)?'open':''}>
     <summary>${label} <span class="tag">${proposals.length}건</span></summary>
     ${proposals.map(proposal=>`<article class="draft-next-task"><strong>${esc(proposal.title)}</strong>
-      ${proposalReason(proposal)}${showPrLink?prLink(proposal.sourcePrUrl,'관련 PR'):''}
+      ${proposalReason(proposal)}
       <div class="form-actions">${proposalButton(proposal)}</div></article>`).join('')}
   </details>`;
 }
@@ -252,10 +272,8 @@ function draftResultsSheet(){
   const timestamp=value=>new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value));
   const period='매일 08:00 확인 · 날짜와 관계없이 미확인 또는 새 커밋이 있는 내 열린 Draft PR';
   const cards=prs.map(row=>`<article class="job-row draft-result"><div class="draft-result-heading"><h3>${esc(row.title)}</h3><span class="tag">${row.reviewed?'검토 완료':'검토 대기'}</span></div><small>${(row.issueLinks||[]).map(issue=>issueLink(issue.key,issue.url)).join(' ')} · ${prLink(row.url,'PR #'+row.number+' 열기')}</small>${row.summary?`<p><strong>PR 설명 요약</strong> ${esc(row.summary)}</p>`:''}<div class="form-actions">${proposalButton(row.reviewSuggestion,'PR 검토를 오늘 할 일에 추가')}<button class="text-button" data-draft-reviewed="${esc(row.id)}" data-reviewed="${!row.reviewed}">${row.reviewed?'검토 대기로':'검토 완료로 표시'}</button></div>${draftFollowupGroup(row.suggestions||[],'draft-followups:'+row.id,'후속 작업 제안')}</article>`).join('');
-  const visibleIds=new Set(prs.flatMap(row=>(row.suggestions||[]).map(proposal=>proposal.id))),remaining=(state.followups||[]).filter(proposal=>proposal.sourceDraftResultId&&!visibleIds.has(proposal.id));
-  const nextTasks=draftFollowupGroup(remaining,'remaining-draft-followups','남은 후속 작업',true);
   const manual=jobs.length?'<h3 class="result-subtitle">직접 등록한 작업 결과</h3>'+jobs.map(job=>`<article class="job-row"><h3>${esc(job.title)}</h3><p>${esc(job.result)}</p><small>${esc(job.verification||'검증 결과가 아직 없습니다.')}</small>${job.artifact?`<small>결과물: ${esc(job.artifact)}</small>`:''}<button class="text-button" data-review-job="${esc(job.id)}">검토 완료로 표시</button></article>`).join(''):'';
-  return sideSheet('작업 결과와 다음 할 일','<button class="text-button" id="refresh-draft-results">다시 정리</button>',`<p class="hint">${esc(period)}</p>${(digest.errors||[]).map(error=>`<p class="hint error">${esc(error)}</p>`).join('')}${cards||`<p class="hint">${digest.generatedAt?((digest.errors||[]).length?'일부 자료를 확인하지 못했습니다. 다시 정리해서 확인해 주세요.':'아직 확인하지 않은 draft PR이 없습니다.'):'아직 정리하지 않았습니다. 다시 정리 버튼으로 지금 확인할 수 있습니다.'}</p>`}${reviewed.length?`<details><summary>확인한 열린 Draft PR ${reviewed.length}건</summary>${reviewed.map(row=>`<p>${prLink(row.url,row.title)} <button class="text-button" data-draft-reviewed="${esc(row.id)}" data-reviewed="false">다시 검토 대기로</button></p>`).join('')}</details>`:''}${nextTasks}${manual}`);
+  return sideSheet('작업 결과와 다음 할 일','<button class="text-button" id="refresh-draft-results">다시 정리</button>',`<p class="hint">${esc(period)}</p>${(digest.errors||[]).map(error=>`<p class="hint error">${esc(error)}</p>`).join('')}${cards||`<p class="hint">${digest.generatedAt?((digest.errors||[]).length?'일부 자료를 확인하지 못했습니다. 다시 정리해서 확인해 주세요.':'아직 확인하지 않은 draft PR이 없습니다.'):'아직 정리하지 않았습니다. 다시 정리 버튼으로 지금 확인할 수 있습니다.'}</p>`}${reviewed.length?`<details><summary>확인한 열린 Draft PR ${reviewed.length}건</summary>${reviewed.map(row=>`<p>${prLink(row.url,row.title)} <button class="text-button" data-draft-reviewed="${esc(row.id)}" data-reviewed="false">다시 검토 대기로</button></p>`).join('')}</details>`:''}${manual}`);
 }
 const outcomeNames={unconfirmed:'확인 전', 'not-started':'진행하지 않음',progress:'진행 중',done:'완료',deferred:'보류',cancelled:'취소'};
 function workOutcomeSelect(row,date){
@@ -283,7 +301,36 @@ function workReviewSheet(date=reviewDate||state.date,context='today'){
   const rows=workDayRows(date),key=context+'-review',planned=rows.filter(row=>row.planned).length,done=rows.filter(row=>row.outcome==='done').length;
   return `<details class="sheet work-reconciliation" data-review-date="${esc(date)}" data-ledger-detail="${key}" ${openLedgerDetails.has(key)?'open':''}><summary class="review-summary"><span><strong>수행 기록</strong><small>${esc(shortDay(date))} · 계획 ${planned}건 · 완료 ${done}건</small></span></summary><div class="sheet-body">${context==='today'?`<div class="review-date-toolbar"><div class="list-filters"><button class="filter ${date===state.date?'active':''}" data-review-day="${state.date}">오늘</button><button class="filter ${date===state.previousWorkDate?'active':''}" data-review-day="${state.previousWorkDate||dayAdd(state.date,-1)}">이전 근무일</button></div><label>날짜 <input type="date" id="work-review-date" value="${esc(date)}" max="${state.date}" aria-label="수행 기록 날짜"></label></div>`:''}<div class="review-intro"><p class="hint">선택한 날짜에 실제로 한 일을 기록하세요. 수행 상태는 자동 저장되어 이날의 워크로그에 반영됩니다.</p><button class="button" id="add-previous-work" data-add-actual-date="${esc(date)}">계획에 없던 일 기록</button></div>${rows.map(row=>`<article class="work-day-row"><div><h3>${row.taskId&&findTask(row.taskId)?`<button class="task-title" data-edit-task="${esc(row.taskId)}">${esc(row.title)}</button>`:esc(row.title)}</h3><small>${issueLink(row.jiraKey,row.issueUrl)} ${row.planned?(row.inInitialPlan?'처음 정한 계획':'업무 중 추가한 계획'):'계획 밖 활동'}${row.planned&&!row.inFinalPlan?' · 목록에서 제외됨':''}${row.priorityChanged?' · 중요도/긴급도 변경':''}${row.worklogSeconds>0?' · Jira 워크로그 등록':''}</small>${row.sourcePrUrl?`<p>${prLink(row.sourcePrUrl,'작성한 Draft PR')}</p>`:''}${row.note?`<p>${esc(row.note)}</p>`:''}${sharingNote(row.title,row.shareNote,`data-work-note="${esc(row.workId)}" data-date="${esc(date)}"`)}${row.evidence?`<details class="work-evidence" data-ledger-detail="evidence:${esc(date)}:${esc(row.workId)}" ${openLedgerDetails.has('evidence:'+date+':'+row.workId)?'open':''}><summary>작업 근거 · 메시지 ${Number(row.evidence.messageCount||0)}개</summary>${groupedActivities([row.evidence])}</details>`:''}</div><div class="work-day-actions">${workOutcomeSelect(row,date)}${!row.taskId?`<button class="text-button" data-link-work="${esc(row.workId)}" data-date="${esc(date)}">업무에 연결</button>`:''}</div></article>`).join('')||'<p class="hint review-empty">이날의 계획과 수행 기록이 없습니다.</p>'}</div></details>`;
 }
-function carryoverHtml(){return (state.carryover||[]).length?`<details class="candidate-group" open><summary>이어서 할 일 <span class="tag">${state.carryover.length}건</span></summary>${state.carryover.map(row=>`<article class="carryover-row"><div><strong>${esc(row.title)}</strong><small>${issueLink(row.jiraKey,row.issueUrl)}</small><p class="hint">${esc(row.date)} · ${esc(row.reason)}</p></div><button class="button" data-today-add="${esc(row.taskId)}">오늘 추가</button></article>`).join('')}</details>`:'';}
+function boardCandidates(){
+  const byId=new Map((state.todayGroups||[]).map(group=>[group.id,group.tasks]));
+  const recent=new Map((byId.get('recent')||[]).map(task=>[task.id,{...task,reason:task.lastWorkedDate?shortDay(task.lastWorkedDate)+'에 작업함':''}]));
+  for(const work of state.carryover||[]){
+    const task=findTask(work.taskId);
+    if(task)recent.set(task.id,{...task,issueUrl:work.issueUrl||task.issueUrl,reason:[work.date,work.reason].filter(Boolean).join(' · ')});
+  }
+  return [
+    {id:'recent',title:'이어서 할 일·최근 진행 작업',items:[...recent.values()]},
+    {id:'due',title:'마감이 다가오는 일',items:(byId.get('due')||[]).map(task=>({...task,reason:task.due?shortDay(task.due)+' 마감':''}))},
+    {id:'priority',title:'중요도·긴급도가 높은 일',items:(byId.get('priority')||[]).map(task=>({...task,reason:[task.important?'중요':'',task.urgent?'긴급':''].filter(Boolean).join(' · ')}))},
+    {id:'followup',title:'남은 후속 작업',items:state.boardFollowups||[]}
+  ];
+}
+function boardCandidatesHtml(){
+  const groups=boardCandidates(),group=groups.find(item=>item.id===boardCandidateGroup);
+  return `<section class="sheet board-candidates"><div class="sheet-header"><h2>계획에 추가하기</h2></div><div class="sheet-body">
+    <div class="board-candidate-tabs" role="group" aria-label="계획 후보 분류">${groups.map(item=>`<button type="button" class="button" data-board-group="${item.id}" aria-pressed="${item===group}">${item.title} <small>${item.items.length}건</small></button>`).join('')}</div>
+    ${group.items.map(item=>{
+      const followup=group.id==='followup',attrs=`data-board-candidate="${esc(item.id)}" data-proposal="${followup}"`;
+      const reason=followup?String(item.reason||'').trim().split(/\r?\n/)[0]:item.reason;
+      return `<article class="board-candidate" ${attrs}><span class="board-candidate-grip" ${attrs} draggable="true" title="날짜로 끌어서 추가" aria-hidden="true">⠿</span><div class="board-candidate-text">
+        <strong>${!followup?issueLink(item.jiraKey,item.issueUrl):''} ${esc(item.title)}</strong>
+        ${reason?`<p class="hint">${esc(reason)}</p>`:''}
+        ${followup?`${prLink(item.sourcePrUrl,'관련 PR')}${proposalReason(item,'근거 보기')}${item.scheduledDates?.length?`<p class="hint">${esc(item.scheduledDates.map(shortDay).join(', '))}에 배치됨</p>`:''}`:''}</div>
+        <button type="button" class="button" data-board-candidate-date aria-label="${esc(item.title)} 날짜 선택">날짜 선택</button>
+        ${followup&&!item.acceptedTaskId?`<details class="task-menu"><summary aria-label="${esc(item.title)} 더보기">···</summary><div><button type="button" data-dismiss-followup="${esc(item.id)}">제안 제외</button></div></details>`:''}</article>`;
+    }).join('')||'<p class="hint candidate-empty">조건에 맞는 업무가 없습니다.</p>'}
+  </div></section>`;
+}
 function calendarLink(url,label='Google에서 보기'){
   try{const target=new URL(url);if(target.protocol==='https:'&&['calendar.google.com','www.google.com'].includes(target.hostname))return `<a href="${esc(target.href)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;}catch{}
   return '';
@@ -295,25 +342,62 @@ function scheduleHtml(){
 function planBoardHtml(){
   const days=state.board||[];
   if(!days.length)return '';
-  const labels={unconfirmed:'확인 전',progress:'진행 중',done:'완료','not-started':'미착수',deferred:'보류',cancelled:'취소'};
-  return `<section class="sheet plan-board" aria-label="주간 업무 보드"><div class="sheet-header"><h2>주간 업무 보드</h2><p class="hint">드래그로 이동 · <kbd>Ctrl</kbd>을 누른 채 드래그하면 복제</p></div><div class="plan-board-scroll"><div class="plan-board-days">
-    ${days.map(day=>`<section class="plan-board-day ${day.date===state.date?'selected':''}" data-board-day="${esc(day.date)}" data-board-editable="${day.editable}"><header><strong>${esc(shortDay(day.date))}</strong>${day.date===state.now?.slice(0,10)?'<span>오늘</span>':day.date===state.date?'<span>선택한 날짜</span>':day.date===state.previousWorkDate?'<span>이전 근무일</span>':''}</header>
-      ${day.cards.map(card=>`<article class="plan-board-card" data-board-card="${esc(card.id)}" data-movable="${card.movable}" data-planned="${card.planned}" draggable="${card.canCopy||day.editable&&card.planned}"><small>${issueLink(card.jiraKey,card.issueUrl)||'직접 등록'}</small><button class="task-title" ${findTask(card.id)?`data-edit-task="${esc(card.id)}"`:'disabled'}>${esc(card.title)}</button><span class="plan-board-status">${esc(card.outcome!=='unconfirmed'?labels[card.outcome]:card.status==='done'?'완료':day.editable&&!card.recorded?'계획':'확인 전')}</span>${card.shareNote?`<p>${esc(card.shareNote)}</p>`:''}</article>`).join('')}
+  const week=state.boardWeek||monday(state.date),today=actualToday(),selected=days.some(day=>day.date===today)?today:week;
+  return `<section class="sheet plan-board" aria-label="주간 업무 보드"><div class="sheet-header">
+    <div><h2>주간 업무 보드</h2><p class="hint">${esc(shortDay(week))}–${esc(shortDay(dayAdd(week,4)))}</p></div>
+    <div class="board-week-nav"><button type="button" class="button" data-board-week="-7">‹ 전 주</button><button type="button" class="button" data-board-week="current">이번 주</button><button type="button" class="button" data-board-week="7">다음 주 ›</button></div>
+    </div><div class="plan-board-scroll"><div class="plan-board-days">
+    ${days.map(day=>`<section class="plan-board-day ${day.date===selected?'selected':''}" data-board-day="${esc(day.date)}" data-board-editable="${day.editable}"><header><strong>${esc(shortDay(day.date))}</strong>${day.date===today?'<span>오늘</span>':day.date===state.previousWorkDate?'<span>이전 근무일</span>':''}</header>
+      ${day.cards.map(card=>boardCardHtml(card,day)).join('')}
       ${day.editable?`<button type="button" class="plan-board-add" data-board-add="${esc(day.date)}" aria-label="${esc(shortDay(day.date))} 업무 추가"><span>+ 업무 추가</span></button>`:''}
-    </section>`).join('')}</div></div><p class="hint plan-board-help">지난 날짜나 수행 기록이 있는 카드는 복제되며 원래 날짜에 남습니다.</p></section>`;
+      ${day.canRecord?`<button type="button" class="text-button board-actual-add" data-board-record="${esc(day.date)}">계획에 없던 일 기록</button>`:''}
+    </section>`).join('')}</div></div><p class="hint plan-board-help">드래그로 이동 · <kbd>Ctrl</kbd>을 누르고 드래그하면 복제 · 지난 날짜와 수행 기록이 있는 카드는 원래 날짜에 남습니다.</p></section>`;
+}
+function boardCardHtml(card,day){
+  const task=findTask(card.taskId||card.id), group=task&&workGroup(task), previous=task?predecessors(task):[];
+  const status=card.outcome&&card.outcome!=='unconfirmed'?outcomeNames[card.outcome]:day.editable&&!card.recorded?'계획':'확인 전';
+  return `<article class="plan-board-card" data-board-card="${esc(card.id)}" data-movable="${!!card.movable}" data-planned="${!!card.planned}" data-copyable="${!!card.canCopy}" draggable="${!!(card.canCopy||day.editable&&card.planned&&task)}">
+    <small>${issueLink(card.jiraKey,card.issueUrl)||'직접 등록'}</small><button type="button" class="task-title" data-board-open="${esc(card.id)}" data-date="${esc(day.date)}">${esc(card.title)}</button>
+    <span class="plan-board-status">${esc(status)}${group?' · '+esc(group):''}</span>
+    ${previous.length?`<small class="board-predecessors">선행 작업 · ${previous.map(item=>item.jiraKey?issueLink(item.jiraKey,item.issueUrl):esc(item.title)).join(', ')}</small>`:''}
+    ${card.shareNote?`<p>${esc(card.shareNote)}</p>`:''}</article>`;
+}
+function openBoardCard(id,date){
+  const day=state.board.find(day=>day.date===date), card=day?.cards.find(card=>card.id===id);
+  if(!card)return;
+  const task=(card.taskId||card.planned)&&findTask(card.taskId||card.id), canPlan=task&&card.planned, canRecord=day.canRecord&&card.workId;
+  const showWork=canRecord&&(!canPlan||date<actualToday()||card.recorded);
+  modal(card.title,`<div id="board-card-editor">
+    <p class="hint">${issueLink(card.jiraKey,card.issueUrl)} ${esc(shortDay(date))}</p>
+    ${canPlan&&canRecord?`<div class="board-edit-tabs" role="group" aria-label="카드 편집 내용"><button type="button" class="button" data-board-mode="plan" aria-pressed="${!showWork}">계획</button><button type="button" class="button" data-board-mode="work" aria-pressed="${!!showWork}">수행 기록</button></div>`:''}
+    ${canPlan?`<form id="plan-note-form" data-board-pane="plan" data-date="${esc(date)}" data-task-id="${esc(task.id)}" ${showWork?'hidden':''}><div class="field"><label for="board-plan-note">계획 공유 메모</label><textarea id="board-plan-note" name="text" rows="3" maxlength="2000">${esc(card.planNote)}</textarea></div><div class="form-actions"><button class="button primary" type="submit">계획 메모 저장</button></div></form>`:''}
+    ${canRecord?`<form id="board-work-form" data-board-pane="work" data-date="${esc(date)}" data-work-id="${esc(card.workId)}" ${showWork?'':'hidden'}><div class="field"><label for="board-outcome">이날의 수행 상태</label><select id="board-outcome" name="outcome">${Object.entries(outcomeNames).map(([key,name])=>`<option value="${key}" ${key===(card.outcome||'unconfirmed')?'selected':''}>${name}</option>`).join('')}</select></div><div class="field"><label for="board-work-note">이날의 공유 메모</label><textarea id="board-work-note" name="text" rows="4" maxlength="2000">${esc(card.workNote)}</textarea></div><p class="hint">공유 메모는 데일리 브리핑의 ‘진행한 일’에서 업무 아래에 표시됩니다.</p><div class="form-actions"><button class="button primary" type="submit">수행 기록 저장</button></div></form>`:''}
+    ${task?`<section class="board-editor-section"><details><summary>업무 묶음과 선행 작업</summary><form id="board-structure-form" data-id="${esc(task.id)}">${structureFields(task)}<div class="form-actions"><button type="submit" class="button">묶음·선행 작업 저장</button></div></form></details></section>
+      <section class="board-editor-section"><h3>${task.jiraKey?'Jira 이슈 상태':'업무 상태'}</h3><button type="button" class="button" data-open-status="${esc(task.id)}" ${task.hidden?'disabled':''}>${esc(task.jiraStatus||statusName(task.status))} · 상태 변경</button></section>`:''}
+    ${task?.followupReason||task?.sourcePrUrl?`<section class="board-editor-section">${prLink(task.sourcePrUrl,'관련 PR')}${proposalReason({id:task.id,reason:task.followupReason})}</section>`:''}
+    ${card.canCopy?`<div class="form-actions"><button type="button" class="button" data-board-copy="${esc(id)}" data-date="${esc(date)}">다른 날짜로 복제</button></div>`:''}
+    ${!task&&canRecord?`<div class="form-actions"><button type="button" class="button" data-link-work="${esc(card.workId)}" data-date="${esc(date)}">업무에 연결</button></div>`:''}
+    ${task?`<div class="form-actions"><button type="button" class="text-button" data-edit-task="${esc(task.id)}">업무 기본 정보 편집</button></div>`:''}
+    ${task&&card.planned&&day.editable?`<div class="form-actions"><button type="button" class="text-button" data-board-remove="${esc(id)}" data-date="${esc(date)}">이 날짜의 계획에서 제외</button></div>`:''}</div>`);
+}
+function openBoardPlacement(item,proposal,source=''){
+  const from=source&&state.board.find(day=>day.date===source);
+  modal(source?'다른 날짜로 복제':'계획에 추가',`<form id="board-place-form" data-id="${esc(item.id)}" data-proposal="${proposal}" data-from="${esc(source)}" data-version="${esc(from?.version)}">
+    <p>${esc(item.title)}</p><div class="field"><label for="board-place-date">대상 날짜</label><input id="board-place-date" name="date" type="date" min="${esc(actualToday())}" value="${esc(actualToday())}" required></div>
+    <div class="form-actions"><button type="submit" class="button primary">${source?'복제':'계획에 추가'}</button></div></form>`);
 }
 function renderToday() {
   const tasks=todayList();
   const scroll=$('.plan-board-scroll'), previousScroll=scroll?.scrollLeft;
   $('#content').innerHTML=heading('오늘 할 일','오늘 집중할 업무를 고르고, 진행하면서 조정하세요',`<button class="button" data-report="briefing">데일리 브리핑</button><button class="button" data-open="task" data-for-today="true">할 일 등록</button>`)+`
-  ${planBoardHtml()}<div class="today-grid"><div class="today-column"><section class="sheet today-sheet"><div class="sheet-header"><h2>오늘 할 일 <span class="tag blue">${state.plan.filter(t=>t.status!=='done').length}건</span></h2><div class="today-plan-actions"><button class="text-button" id="clear-today" ${planIds.length?'':'disabled'}>목록 비우기</button><span class="save-hint" role="status" id="plan-save-state">${state.planSaved?'자동 저장됨':'선택 대기'}</span></div></div><div class="sheet-body">
+  ${planBoardHtml()}${boardCandidatesHtml()}<div class="today-grid"><div class="today-column"><section class="sheet today-sheet"><div class="sheet-header"><h2>오늘 할 일 <span class="tag blue">${state.plan.filter(t=>t.status!=='done').length}건</span></h2><div class="today-plan-actions"><button class="text-button" id="clear-today" ${planIds.length?'':'disabled'}>목록 비우기</button><span class="save-hint" role="status" id="plan-save-state">${state.planSaved?'자동 저장됨':'선택 대기'}</span></div></div><div class="sheet-body">
   <div class="today-add-tools"><button type="button" class="button" id="choose-today-issue">기존 업무·Jira 선택</button><form id="quick-task-form" class="quick-task"><label class="sr-only" for="quick-task-title">오늘 할 일 추가</label><input id="quick-task-title" name="title" placeholder="새 할 일 이름을 입력하고 Enter" required maxlength="300"><button class="button primary" type="submit">추가</button></form></div>
   <div class="task-toolbar"><div class="list-filters">${[['open','할 일'],['done','오늘 마친 일'],['all','전체']].map(([key,label])=>`<button class="filter ${todayStatus===key?'active':''}" data-today-status="${key}">${label}</button>`).join('')}</div><label>정렬 <select id="today-sort" aria-label="오늘 할 일 정렬">${[['priority','중요도·긴급도순'],['due','마감일순'],['created-desc','생성일 최신순'],['created-asc','생성일 오래된 순'],['manual','직접 정한 순서']].map(([v,l])=>`<option value="${v}" ${state.planSort===v?'selected':''}>${l}</option>`).join('')}</select></label></div>
   <div class="today-view-options"><p class="hint drag-hint">손잡이로 전체 순서 조정 · 제목을 눌러 선행 작업 편집${groupToday?' · 묶음 사이 이동 시 전체 목록으로 전환':''}</p><label><input id="group-today" type="checkbox" ${groupToday?'checked':''}>묶음으로 보기</label></div>
   <div id="today-list">${tasks.length?(groupToday?workGroupsHtml(tasks,todayRow,true):tasks.map(todayRow).join('')):empty(todayStatus==='done'?'아직 마친 업무가 없습니다.':'오늘 할 일을 추가해 보세요.','아래에서 기존 업무를 선택하거나 위 입력란에 새 업무를 적으세요.')}</div>
-  </div></section>${workReviewSheet()}<section class="sheet"><div class="sheet-header"><h2>오늘 할 일에 추가하기</h2></div><div class="sheet-body today-candidates">${carryoverHtml()}${state.todayGroups.map(group=>`<details class="task-group candidate-group" data-candidate-group="${esc(group.id)}" ${(expandedCandidates.get(group.id)??group.tasks.length>0)?'open':''}><summary>${esc(group.title)} <span class="tag">${group.tasks.length}건</span></summary><p class="hint candidate-description">${esc(group.description)}</p>${group.tasks.length?group.tasks.map(task=>taskRow(task,0,`<button class="button" data-today-add="${esc(task.id)}">오늘 추가</button>`)).join(''):'<p class="hint candidate-empty">조건에 맞는 업무가 없습니다.</p>'}</details>`).join('')}<div class="form-actions"><button class="text-button" data-go="plan">전체 할 일에서 다른 업무 찾기</button></div></section></div><div class="side-stack">${draftResultsSheet()}
+  </div></section>${workReviewSheet()}</div><div class="side-stack">${draftResultsSheet()}
   ${sideSheet('일정',settings.calendarWritable?'<button class="text-button" data-open="meeting">일정 등록</button>':'<span class="hint">Google 읽기 전용</span>',scheduleHtml(),!state.meetings.length)}
-  <section class="sheet"><div class="sheet-header"><h2>데일리 미팅 자료</h2><button class="text-button" data-report="daily">자료 보기</button></div><div class="sheet-body"><p class="hint">최근 진행한 일과 오늘 계획을 모읍니다. 문제·도움 요청·결정할 사항이 있으면 덧붙이세요.</p><button class="button daily-add" data-open="daily">공유 내용 작성</button></div></section></div></div>`;
+  </div></div>`;
   const nextScroll=$('.plan-board-scroll'), selected=$('.plan-board-day.selected');
   if(nextScroll&&selected)nextScroll.scrollLeft=previousScroll??selected.offsetLeft;
 }
@@ -703,14 +787,13 @@ function openForm(kind,id) {
     title=meeting?'Google 일정 수정':'Google 일정 등록';
     html=field('일정 이름','title',meeting?.title||'','text',true)+`<div class="checks"><label><input id="meeting-all-day" name="allDay" type="checkbox" ${meeting?.allDay?'checked':''}>종일 일정</label></div><div id="meeting-dates" class="field-row">${field('시작일','date',meeting?.date||state.date,'date')}${field('마지막 날 · 포함','endDate',meeting?.endDate||meeting?.date||state.date,'date')}</div><div id="meeting-times" class="field-row">${field('시작 시각 · 한국 시간','start',meeting&&!meeting.allDay?local(meeting.start):'','datetime-local')}${field('종료 시각 · 한국 시간','end',meeting&&!meeting.allDay?local(meeting.end):'','datetime-local')}</div><p class="hint">Google Calendar에 직접 반영합니다. 시간이 없는 일정은 종일을 선택하세요.${meeting?.recurringEventId?' 반복 일정은 선택한 날짜의 회차만 변경합니다.':''}</p>`;
   }
-  if(kind==='daily'){title='데일리 공유 내용';html=[['problems','발생한 문제'],['help','필요한 도움'],['decisions','결정이 필요한 사항'],['text','추가 공유']].map(([name,label])=>`<div class="field"><label for="daily-${name}">${label}</label><textarea id="daily-${name}" name="${name}" rows="2" placeholder="공유할 내용이 있을 때만 입력">${esc(name==='text'?state.dailyNote:state.dailyDetails?.[name]||'')}</textarea></div>`).join('')+'<p class="hint">진행한 일은 실제 활동과 확인한 수행 상태에서 가져옵니다. 계획만 한 일은 포함하지 않습니다. 빈 항목은 브리핑에 표시하지 않습니다.</p>';}
   if(kind==='member'){title='팀원 등록';html=field('이름','name','','text',true)+field('Jira accountId 또는 이메일','jiraUser','','text',true);}
   if(kind==='observation'){title='관찰 기록';html=field('날짜','date',state.date,'date',true)+`<div class="field"><label for="field-type">종류</label><select id="field-type" name="type"><option>관찰</option><option>칭찬</option><option>피드백</option><option>후속 조치</option></select></div><div class="field"><label for="observation-text">관찰한 상황과 행동</label><textarea id="observation-text" name="text" rows="4" required></textarea></div>`+field('후속 조치','followUp');}
   modal(title,`<form id="record-form" data-kind="${kind}" data-id="${esc(id||'')}">${html}<div class="form-actions"><button class="button primary" type="submit">저장</button></div></form>`);
   if(kind==='meeting'){const form=$('#record-form'),meeting=state.meetings.find(row=>row.id===id);form.dataset.requestId=crypto.randomUUID();form.dataset.etag=meeting?.etag||'';meetingTimeFields();}
 }
 async function showReport(kind) {
-  const params=new URLSearchParams({kind,date:state.date});if(kind==='oneonone')params.set('memberId',selectedMember);
+  const params=new URLSearchParams({kind,date:kind==='briefing'?actualToday():state.date});if(kind==='oneonone')params.set('memberId',selectedMember);
   const result=await api('/api/report?'+params);
   modal({daily:'데일리 미팅 자료',briefing:'데일리 브리핑',worklog:'주간 워크로그',oneonone:'1on1 준비 자료'}[kind],`<pre id="report-text">${esc(result.text)}</pre><div class="form-actions"><button class="button" id="copy-report">내용 복사</button><a class="button primary" href="/report.html?${esc(params.toString())}" target="_blank" rel="noopener">HTML 보고서 열기</a></div>`);
 }
@@ -721,6 +804,32 @@ document.addEventListener('click',async event=>{
   }
   const b=event.target.closest('button');if(!b)return;
   try {
+    if(b.dataset.boardWeek&&!loading&&!savingBoard&&!boardDrag){
+      const previousWeek=boardWeek,current=monday(actualToday());
+      const target=b.dataset.boardWeek==='current'?current:dayAdd(state.boardWeek||monday(state.date),Number(b.dataset.boardWeek));
+      boardWeek=target===monday(state.date)&&current===target?'':target;
+      try{await load();}catch(e){boardWeek=previousWeek;throw e;}
+    }
+    if(b.dataset.boardGroup){boardCandidateGroup=b.dataset.boardGroup;renderToday();$('[data-board-group="'+boardCandidateGroup+'"]')?.focus();}
+    if(b.dataset.boardOpen)openBoardCard(b.dataset.boardOpen,b.dataset.date);
+    if(b.dataset.boardRecord){b.disabled=true;try{await openPastWork(b.dataset.boardRecord);}finally{b.disabled=false;}}
+    if(b.dataset.boardMode){
+      document.querySelectorAll('[data-board-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button===b)));
+      document.querySelectorAll('[data-board-pane]').forEach(form=>form.hidden=form.dataset.boardPane!==b.dataset.boardMode);
+    }
+    if(b.dataset.boardCopy){
+      const card=state.board.find(day=>day.date===b.dataset.date)?.cards.find(card=>card.id===b.dataset.boardCopy);
+      if(card)openBoardPlacement(card,false,b.dataset.date);
+    }
+    if(b.hasAttribute('data-board-candidate-date')){
+      const {boardCandidate,proposal}=b.closest('.board-candidate').dataset;
+      const item=boardCandidates().flatMap(group=>group.items).find(item=>item.id===boardCandidate);
+      if(item)openBoardPlacement(item,proposal==='true');
+    }
+    if(b.dataset.boardRemove){
+      await api('/api/plan/item',{date:b.dataset.date,id:b.dataset.boardRemove,included:false});
+      $('#modal').close();await load();notice('선택한 날짜의 계획에서 제외했습니다.');
+    }
     if(b.dataset.view||b.dataset.go){view=b.dataset.view||b.dataset.go;render();}
     if(b.dataset.reviewRepository){delete $('#review-repository').dataset.localPathDirty;delete $('#review-repository').dataset.sourcesDirty;const row=(reviewState.repositories||[]).find(row=>row.repository===b.dataset.reviewRepository)||{repository:b.dataset.reviewRepository};$('#review-repository-name').value=row.repository;$('#review-repository-sources').value=(row.sources||[]).join('\n');$('#review-local-path').value=(reviewState.localRepositories||[]).find(local=>local.repository===row.repository)?.localPath||'';}
     if(b.dataset.reviewFilter){reviewFilter=b.dataset.reviewFilter;await updateReviews();}
@@ -732,12 +841,13 @@ document.addEventListener('click',async event=>{
     if(b.dataset.retryReview){const job=reviewState.jobs.find(row=>row.id===b.dataset.retryReview);b.disabled=true;await api('/api/reviews/request',{url:job.url,commentId:job.parentCommentId||0,referenceUrls:job.referenceUrls||[],rerun:true,validation:!!job.validation});await updateReviews();}
     if(b.dataset.editReview){const job=reviewState.jobs.find(row=>row.id===b.dataset.editReview),item=job.kind==='reply'?{comment:job.reply}:job.findings.find(row=>row.id===b.dataset.findingId);modal('PR 댓글 초안 편집',`<form id="review-edit" data-id="${esc(job.id)}" data-finding-id="${esc(b.dataset.findingId)}"><div class="field"><label for="review-text">댓글 내용</label><textarea id="review-text" name="text" rows="9" required>${esc(item.comment)}</textarea></div><div class="form-actions"><button class="button primary" type="submit">초안 저장</button></div></form>`);}
     if(b.dataset.addWorklogWork){const row=worklogCandidates().find(row=>row.workId===b.dataset.addWorklogWork);$('#worklog-rows').insertAdjacentHTML('beforeend',worklogRow({...row,comment:row.title}));b.disabled=true;rememberWorklog();updateTotal();}
-    if(b.dataset.linkWork){const row=workDayRows(b.dataset.date).find(row=>row.workId===b.dataset.linkWork);modal('활동과 업무 연결',`<form id="work-link-form" data-date="${esc(b.dataset.date)}" data-work-id="${esc(row.workId)}"><div class="link-source"><span>연결할 활동</span><p>${esc(row.title)}</p></div><div class="field"><label for="link-task">연결할 업무</label><select name="taskId" id="link-task" data-task-picker><option value="">새 업무로 등록 · 활동 제목 사용</option>${state.tasks.map(task=>`<option value="${esc(task.id)}" ${task.id===row.suggestedTaskId?'selected':''}>${esc([task.jiraKey,task.title].filter(Boolean).join(' '))}</option>`).join('')}</select></div><div class="field" id="new-linked-task"><label for="link-jira">새 업무의 Jira 이슈 · 선택 사항</label><input id="link-jira" name="jiraKey" placeholder="Jira가 없으면 비워 두세요"></div><div class="form-actions"><button class="button primary" type="submit">연결</button></div></form>`);}
+    if(b.dataset.linkWork){if(!workDayRows(b.dataset.date).length)await fetchWorkDay(b.dataset.date);const row=workDayRows(b.dataset.date).find(row=>row.workId===b.dataset.linkWork);if(!row)throw new Error('연결할 활동을 찾지 못했습니다.');modal('활동과 업무 연결',`<form id="work-link-form" data-date="${esc(b.dataset.date)}" data-work-id="${esc(row.workId)}"><div class="link-source"><span>연결할 활동</span><p>${esc(row.title)}</p></div><div class="field"><label for="link-task">연결할 업무</label><select name="taskId" id="link-task" data-task-picker><option value="">새 업무로 등록 · 활동 제목 사용</option>${state.tasks.map(task=>`<option value="${esc(task.id)}" ${task.id===row.suggestedTaskId?'selected':''}>${esc([task.jiraKey,task.title].filter(Boolean).join(' '))}</option>`).join('')}</select></div><div class="field" id="new-linked-task"><label for="link-jira">새 업무의 Jira 이슈 · 선택 사항</label><input id="link-jira" name="jiraKey" placeholder="Jira가 없으면 비워 두세요"></div><div class="form-actions"><button class="button primary" type="submit">연결</button></div></form>`);}
     if(b.dataset.reviewDay){reviewDate=b.dataset.reviewDay;await fetchWorkDay(reviewDate);renderToday();}
     if(b.id==='add-previous-work'){b.disabled=true;try{await openPastWork(b.dataset.addActualDate);}finally{b.disabled=false;}}
     if(b.dataset.choosePastWork){const row=pastWorkCandidates.find(row=>row.workId===b.dataset.choosePastWork),form=$('#past-work-form');form.dataset.workId=row.workId;form.elements.taskId.value=row.taskId||'';syncTaskPicker(form.elements.taskId);form.elements.title.value=row.title;form.elements.title.readOnly=true;form.elements.outcome.value=findTask(row.taskId)?.status==='done'?'done':'progress';form.elements.outcome.focus();}
     if(b.id==='reset-past-work'){const form=$('#past-work-form');delete form.dataset.workId;form.elements.taskId.value='';syncTaskPicker(form.elements.taskId);form.elements.title.value='';form.elements.title.readOnly=false;form.elements.title.focus();}
     if(b.dataset.open){openForm(b.dataset.open);if(b.dataset.forToday)$('#record-form').dataset.forToday='true';if(b.dataset.activityDate)$('#record-form').elements.date.value=b.dataset.activityDate;}
+    if(b.dataset.planNote)openPlanNote(b.dataset.planNote);
     if(b.dataset.workNote)openWorkNote(b.dataset.workNote,b.dataset.date);
     if(b.dataset.editMeeting)openForm('meeting',b.dataset.editMeeting);
     if(b.dataset.deleteMeeting){const meeting=state.meetings.find(row=>row.id===b.dataset.deleteMeeting);if(window.confirm(`‘${meeting.title}’ 일정을 Google Calendar에서 삭제할까요?`)){b.disabled=true;await api('/api/meetings/delete',{id:meeting.id,etag:meeting.etag});await load();notice('Google 캘린더에서 일정을 삭제했습니다.');}}
@@ -754,7 +864,8 @@ document.addEventListener('click',async event=>{
     if(b.id==='bulk-hide'){b.disabled=true;try{if(filter==='hidden'){const count=selectedTasks.size;await api('/api/tasks/hide-many',{taskIds:[...selectedTasks],hidden:false});selectedTasks.clear();await load();notice(`${count}건을 복원했습니다.`);}else await removeTasks([...state.tasks,...state.hiddenTasks].filter(t=>selectedTasks.has(t.id)));}finally{if(b.isConnected)updateSelection();}}
     if(b.id==='refresh-draft-results'){b.disabled=true;b.textContent='정리 중…';try{await api('/api/draft-results/refresh?date='+state.date,{});await load();notice('Draft PR 작업 결과를 정리했습니다.');}finally{if(b.isConnected){b.disabled=false;b.textContent='다시 정리';}}}
     if(b.dataset.draftReviewed){b.disabled=true;await api('/api/draft-results/reviewed',{id:b.dataset.draftReviewed,reviewed:b.dataset.reviewed==='true'});await load();}
-    if(b.dataset.dismissFollowup){b.disabled=true;await api('/api/followups/dismiss',{id:b.dataset.dismissFollowup});await load();}
+    if(b.dataset.dismissFollowup){b.disabled=true;await api('/api/followups/dismiss',{id:b.dataset.dismissFollowup});await load();notice('제안을 제외했습니다.',b.dataset.dismissFollowup);}
+    if(b.dataset.restoreFollowup){b.disabled=true;await api('/api/followups/dismiss',{id:b.dataset.restoreFollowup,dismissed:false});await load();notice('제안을 다시 표시했습니다.');}
     if(b.dataset.acceptFollowup){b.disabled=true;await api('/api/followups/accept',{id:b.dataset.acceptFollowup,date:state.date});await load();notice('선택한 작업을 오늘 할 일에 추가했습니다.');}
     if(b.dataset.hideTask){const task=[...state.tasks,...state.hiddenTasks].find(t=>t.id===b.dataset.hideTask);if(task.jiraKey&&task.hidden){await api('/api/tasks/hide',{id:task.id,hidden:false});await load();notice('목록에 다시 표시했습니다.');}else await removeTasks([task]);}
     if(b.dataset.report)await showReport(b.dataset.report);
@@ -832,9 +943,31 @@ document.addEventListener('submit',async event=>{
       $('#modal').close();await load();notice(shortDay(date)+' 계획에 추가했습니다.');
     }
     if(form.id==='quick-task-form'){await api('/api/tasks',{title:$('#quick-task-title').value.trim(),today:true,date:state.date});await load();notice('오늘 할 일에 추가했습니다.');}
+    if(form.id==='plan-note-form'){
+      await api('/api/plan/note',{date:form.dataset.date,taskId:form.dataset.taskId,text:form.elements.text.value});
+      $('#modal').close();await load();notice('공유 메모를 저장했습니다.');
+    }
     if(form.id==='work-note-form'){
       await api('/api/work-days',{date:form.dataset.date,workId:form.dataset.workId,shareNote:form.elements.text.value});
       $('#modal').close();await load();notice('공유 메모를 저장했습니다.');
+    }
+    if(form.id==='board-work-form'){
+      await api('/api/work-days',{date:form.dataset.date,workId:form.dataset.workId,outcome:form.elements.outcome.value,shareNote:form.elements.text.value});
+      $('#modal').close();await load();notice('이날의 수행 기록을 저장했습니다.');
+    }
+    if(form.id==='board-structure-form'){
+      const task=findTask(form.dataset.id),values=new FormData(form),data={id:task.id,workType:values.get('workType')};
+      const group=String(values.get('workGroup')).trim(),ids=values.getAll('predecessorIds');
+      if(group!==workGroup(task))data.workGroup=group;
+      if(JSON.stringify([...ids].sort())!==JSON.stringify(predecessors(task).map(item=>item.id).sort()))data.predecessorIds=ids;
+      await api('/api/tasks',data);$('#modal').close();await load();notice('업무 묶음과 선행 작업을 저장했습니다.');
+    }
+    if(form.id==='board-place-form'){
+      const date=form.elements.date.value,{id,proposal,from,version}=form.dataset;
+      if(from&&from===date)throw new Error('다른 날짜를 선택하세요.');
+      const result=from?await api('/api/plan/board',{from,to:date,taskId:id,fromVersion:Number(version),copy:true})
+        :await api('/api/plan/board/candidate',{date,[proposal==='true'?'proposalId':'taskId']:id});
+      $('#modal').close();await load();notice(result.action==='duplicate'?'대상 날짜의 계획에 이미 있습니다.':shortDay(date)+' 계획에 추가했습니다.');
     }
     if(form.id==='worklog-favorite-form'){await api('/api/worklogs/favorite',{jiraKey:form.elements.jiraKey.value.trim().toUpperCase(),favorite:true});await load();notice('워크로그 즐겨찾기에 추가했습니다.');}
     if(form.id==='group-form'){const data={taskIds:JSON.parse(form.dataset.taskIds)},group=form.elements.workGroup.value.trim(),type=form.elements.workType.value;if(group!==form.dataset.initialGroup||form.dataset.clearGroup==='true')data.workGroup=group;if(type!=='__keep__')data.workType=type;if(!Object.hasOwn(data,'workGroup')&&!Object.hasOwn(data,'workType'))throw new Error('변경할 묶음이나 업무 성격을 지정하세요.');await api('/api/tasks/group',data);$('#modal').close();await load();notice('선택한 업무의 분류를 변경했습니다.');}
@@ -849,9 +982,8 @@ document.addEventListener('submit',async event=>{
       if(form.dataset.id)data.id=form.dataset.id;
       if(kind==='task'){const task=findTask(form.dataset.id),ids=new FormData(form).getAll('predecessorIds');data.workGroup=data.workGroup.trim();if(data.workGroup===(task?workGroup(task):''))delete data.workGroup;if(JSON.stringify([...ids].sort())!==JSON.stringify((task?predecessors(task).map(t=>t.id):[]).sort()))data.predecessorIds=ids;else delete data.predecessorIds;data.important=form.elements.important.checked;data.urgent=form.elements.urgent.checked;if(!data.product)data.product='미분류';if(form.dataset.forToday){data.today=true;data.date=state.date;}}
       if(kind==='meeting'){data.allDay=form.elements.allDay.checked;data.etag=form.dataset.etag;data.requestId=form.dataset.requestId;data.operation=form.dataset.id?'update':'create';if(data.allDay){delete data.start;delete data.end;}else{delete data.date;delete data.endDate;data.start+=':00+09:00';data.end+=':00+09:00';}}
-      if(kind==='daily')data.date=state.date;
       if(kind==='observation')data.memberId=selectedMember;
-      await api('/api/'+({task:'tasks',activity:'activities',meeting:'meetings',daily:'daily',member:'members',observation:'observations'}[kind]),data);
+      await api('/api/'+({task:'tasks',activity:'activities',meeting:'meetings',member:'members',observation:'observations'}[kind]),data);
       $('#modal').close();await load();notice(kind==='meeting'?'Google 캘린더에 반영했습니다.':'저장했습니다.');
     }
     if(form.id==='worklog-form'){
@@ -915,16 +1047,20 @@ $('#refresh').addEventListener('click',async()=>{const b=$('#refresh');b.disable
 $('#connections').addEventListener('click',()=>modal('연결 상태',`<div class="connection-row"><div><strong>Slack</strong><small>SLACK_APP_TOKEN · SLACK_BOT_TOKEN · SLACK_USER_ID</small></div><span class="${settings.slackConnected?'':'muted'}">${settings.slackConnected?'연결됨':settings.slackConfigured?'연결 확인 중':'설정 필요'}</span></div><div class="connection-row"><div><strong>Jira</strong><small>JIRA_URL · JIRA_EMAIL · JIRA_TOKEN_ENV에 지정한 환경변수</small></div><span>${settings.jiraConfigured?'설정됨':'설정 필요'}</span></div><div class="connection-row"><div><strong>캘린더</strong><small>CALENDAR_ICS_URL 또는 CALENDAR_ICS_FILE</small></div><span>${settings.calendarConfigured?'설정됨':'설정 필요'}</span></div><div class="connection-row"><div><strong>자연어 처리</strong><small>로그인한 ${esc(settings.engine)} CLI를 사용합니다.</small></div><span>${esc(settings.engine)}</span></div><div class="connection-row"><div><strong>정기 브리핑</strong><small>평일 ${esc(settings.briefingTime||'꺼짐')} · 금요일 워크로그 ${esc(settings.fridayTime||'꺼짐')}<br>Asia/Seoul · 프로그램이 실행 중일 때 동작합니다.</small></div></div>${[['Claude',settings.claudeSessionTime,settings.claudeSession],['Codex',settings.codexSessionTime,settings.codexSession]].map(([name,time,session])=>`<div class="connection-row"><div><strong>${name} 예약 요청</strong><small>매일 한국 시간 ${esc(time||'꺼짐')} · 주말 포함<br>최근 결과: ${esc(({complete:'완료',failed:'실패',running:'결과 확인 필요'})[session?.status]||'실행 전')}</small></div></div>`).join('')}<p class="hint">프로젝트의 config.properties에 값을 입력한 뒤 프로그램을 다시 시작하세요. 자세한 절차는 README.md에 있습니다.</p>${settings.slackError?`<p class="hint error">${esc(settings.slackError)}</p>`:''}`));
 load().catch(e=>{$('#content').innerHTML=empty('업무 기록을 불러오지 못했습니다.',e.message);});
 document.addEventListener('dragstart',event=>{
-  const card=event.target.closest('[data-board-card][draggable="true"]');
+  const card=event.target.closest('[data-board-card][draggable="true"],[data-board-candidate][draggable="true"]');
   if(!card||savingBoard)return;
   boardDrag=card;
-  event.dataTransfer.effectAllowed='copyMove';
-  event.dataTransfer.setData('text/plain',card.dataset.boardCard);
+  event.dataTransfer.effectAllowed=card.dataset.boardCandidate?'copy':'copyMove';
+  event.dataTransfer.setData('text/plain',card.dataset.boardCard||card.dataset.boardCandidate);
 });
 function boardDropTarget(event){
-  return boardDrag&&event.target.closest('[data-board-day][data-board-editable="true"]');
+  const day=boardDrag&&event.target.closest('[data-board-day][data-board-editable="true"]');
+  return day&&(boardDrag.dataset.boardCandidate||day===boardDrag.parentElement||boardDrag.dataset.copyable==='true')?day:null;
 }
-function clearBoardDrop(){ $('.plan-board-day.drop-target')?.classList.remove('drop-target'); }
+function clearBoardDrop(){
+  const day=$('.plan-board-day.drop-target');
+  if(day){day.classList.remove('drop-target');delete day.dataset.dropMessage;}
+}
 document.addEventListener('dragover',event=>{
   const day=boardDropTarget(event);
   clearBoardDrop();
@@ -932,6 +1068,7 @@ document.addEventListener('dragover',event=>{
   event.preventDefault();
   event.dataTransfer.dropEffect=day===boardDrag.parentElement||(!event.ctrlKey&&boardDrag.dataset.movable==='true')?'move':'copy';
   day.classList.add('drop-target');
+  if(boardDrag.dataset.boardCandidate)day.dataset.dropMessage=shortDay(day.dataset.boardDay)+' 계획에 추가';
 });
 document.addEventListener('dragend',()=>{boardDrag=null;clearBoardDrop();});
 document.addEventListener('drop',async event=>{
@@ -945,6 +1082,10 @@ document.addEventListener('drop',async event=>{
   if(target===card.dataset.boardCard&&from===to)return;
   savingBoard=true;
   try{
+    if(card.dataset.boardCandidate){
+      await api('/api/plan/board/candidate',{date:to,[card.dataset.proposal==='true'?'proposalId':'taskId']:card.dataset.boardCandidate});
+      await load();notice(shortDay(to)+' 계획에 추가했습니다.');return;
+    }
     const result=await api('/api/plan/board',{from,to,taskId:card.dataset.boardCard,beforeId:target,copy:event.ctrlKey,
       fromVersion:state.board.find(day=>day.date===from).version,toVersion:state.board.find(day=>day.date===to).version});
     if(result.action!=='duplicate'&&result.action!=='unchanged')await load();
@@ -960,14 +1101,14 @@ function canRefreshPage(rollover){
 }
 async function refreshPage(rolloverOnly=false){
   if(!state||refreshingPage||boardDrag||savingBoard)return;
-  const current=state,currentView=view,currentReviewDate=reviewDate,currentWorklogDay=worklogDay;
+  const current=state,currentView=view,currentReviewDate=reviewDate,currentWorklogDay=worklogDay,currentBoardWeek=boardWeek;
   const rollover=followToday&&current.date!==koreanDate.format(new Date());
   if((rolloverOnly&&!rollover)||!canRefreshPage(rollover))return;
-  const canApply=()=>state===current&&view===currentView&&reviewDate===currentReviewDate&&worklogDay===currentWorklogDay
+  const canApply=()=>state===current&&view===currentView&&reviewDate===currentReviewDate&&worklogDay===currentWorklogDay&&boardWeek===currentBoardWeek
     &&canRefreshPage(rollover)&&!boardDrag&&!savingBoard&&(!rollover||followToday);
   refreshingPage=true;
   try {
-    const path='/api/state'+(rollover?'':'?date='+current.date);
+    const path=statePath(rollover?'':current.date);
     let next;
     try{next=await api(path);}catch(e){
       if(e.status!==401)throw e;
@@ -977,7 +1118,7 @@ async function refreshPage(rolloverOnly=false){
     if(!canApply())return;
     if(next.date!==current.date){
       await showState(next,{renderView:['today','plan','worklog'].includes(view),canApply});
-    }else if(['board','plan','tasks','hiddenTasks','planVersion','jobs','followups','todayGroups','draftDigest','todayWork','previousWork','carryover','meetings','dailyDetails'].some(key=>JSON.stringify(next[key])!==JSON.stringify(current[key]))){
+    }else if(['board','boardFollowups','plan','tasks','hiddenTasks','planVersion','jobs','followups','todayGroups','draftDigest','todayWork','previousWork','carryover','meetings','dailyDetails','planNotes'].some(key=>JSON.stringify(next[key])!==JSON.stringify(current[key]))){
       state=next;planIds=state.plan.map(t=>t.id);render();
     }
   }catch{}finally{refreshingPage=false;}
@@ -986,4 +1127,4 @@ setInterval(refreshPage,30000);
 document.addEventListener('visibilitychange',()=>refreshPage(true));
 window.addEventListener('focus',()=>refreshPage(true));
 
-document.addEventListener('toggle',event=>{const group=event.target;if(group.matches('[data-ledger-detail]')){group.open?openLedgerDetails.add(group.dataset.ledgerDetail):openLedgerDetails.delete(group.dataset.ledgerDetail);if(group.open&&group.matches('[data-review-date]')&&group.dataset.reviewDate!==state.date&&group.dataset.reviewDate!==state.previousWorkDate&&!workDayCache.has(group.dataset.reviewDate)){fetchWorkDay(group.dataset.reviewDate).then(()=>{if(view==='worklog')renderWorklog();else if(view==='today')renderToday();}).catch(e=>notice(e.message));}}if(group.matches('[data-candidate-group]')){expandedCandidates.set(group.dataset.candidateGroup,group.open);}if(group.matches('[data-work-group]')){group.open?collapsedWorkGroups.delete(group.dataset.workGroup):collapsedWorkGroups.add(group.dataset.workGroup);}if(group.matches('.task-menu[open]'))document.querySelectorAll('.task-menu[open]').forEach(other=>{if(other!==group)other.open=false;});},true);
+document.addEventListener('toggle',event=>{const group=event.target;if(group.matches('[data-ledger-detail]')){group.open?openLedgerDetails.add(group.dataset.ledgerDetail):openLedgerDetails.delete(group.dataset.ledgerDetail);if(group.open&&group.matches('[data-review-date]')&&group.dataset.reviewDate!==state.date&&group.dataset.reviewDate!==state.previousWorkDate&&!workDayCache.has(group.dataset.reviewDate)){fetchWorkDay(group.dataset.reviewDate).then(()=>{if(view==='worklog')renderWorklog();else if(view==='today')renderToday();}).catch(e=>notice(e.message));}}if(group.matches('[data-work-group]')){group.open?collapsedWorkGroups.delete(group.dataset.workGroup):collapsedWorkGroups.add(group.dataset.workGroup);}if(group.matches('.task-menu[open]'))document.querySelectorAll('.task-menu[open]').forEach(other=>{if(other!==group)other.open=false;});},true);

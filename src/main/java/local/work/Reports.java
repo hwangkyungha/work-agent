@@ -19,8 +19,13 @@ final class Reports {
         text.append("\n오늘 할 일\n");
         List<ObjectNode> plan = service.planned(date);
         if (plan.isEmpty()) text.append("- 오늘 할 일을 직접 선택해 주세요.\n");
-        for (ObjectNode task : plan) text.append("- ").append(Json.text(task, "title")).append(Json.text(task, "jiraKey").isBlank() ? "" : " (" + Json.text(task, "jiraKey") + ")").append('\n');
         ObjectNode note = service.store.get("daily", date.toString());
+        ObjectNode planNotes = service.planNotes(note);
+        for (ObjectNode task : plan) {
+            text.append("- ").append(Json.text(task, "title")).append(Json.text(task, "jiraKey").isBlank() ? "" : " (" + Json.text(task, "jiraKey") + ")").append('\n');
+            String shared = Json.text(planNotes, Json.text(task, "id"));
+            if (!shared.isBlank()) shared.lines().forEach(line -> text.append("  ").append(line).append('\n'));
+        }
         if (note != null) {
             for (var section : List.of(Map.entry("problems", "발생한 문제"), Map.entry("help", "필요한 도움"), Map.entry("decisions", "결정이 필요한 사항"), Map.entry("text", "추가 공유"))) {
                 String content = Json.text(note, section.getKey());

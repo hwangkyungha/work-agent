@@ -289,17 +289,34 @@ final class WorkService {
             List<ObjectNode> cards = tasks.values().stream().map(task -> {
                 String id = Json.text(task, "id");
                 boolean planned = plannedIds.contains(id);
-                ObjectNode work = actual.stream().filter(row -> id.equals(Json.text(row, "workId"))).findFirst().orElse(null);
+                ObjectNode work = allWork.stream().filter(row -> id.equals(Json.text(row, "workId"))).findFirst().orElse(null);
                 String outcome = work == null ? "unconfirmed" : Json.text(work, "outcome");
                 boolean canCopy = currentTasks.containsKey(id) && !Json.text(currentTasks.get(id),"status").equals("done");
                 boolean recorded = boardWorkRecorded(task, allWork, notes, logItems);
                 String memo = work == null ? "" : Json.text(work, "shareNote");
                 return task.deepCopy().put("planned", planned).put("outcome", outcome).put("recorded", recorded)
+                        .put("workId", work == null ? "" : Json.text(work, "workId")).put("taskId", id)
+                        .put("planNote", Json.text(notes, id)).put("workNote", memo)
                         .put("shareNote", memo.isBlank() ? Json.text(notes, id) : memo).put("canCopy", canCopy)
                         .put("movable", planned && canCopy && !day.isBefore(today) && !recorded);
-            }).toList();
-            return Json.obj("date", day.toString(), "editable", !day.isBefore(today), "version", plan.path("version").asInt(), "cards", cards);
+            }).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+            if (!day.isAfter(today)) for (ObjectNode work : actual) {
+                if (!(work.path("performed").asBoolean() || work.path("userRecorded").asBoolean() || work.path("confirmed").asBoolean())) continue;
+                String workId = Json.text(work, "workId"), taskId = Json.text(work,"taskId");
+                if (tasks.containsKey(taskId) || tasks.containsKey(workId)) continue;
+                cards.add(work.deepCopy().put("id",workId).put("planned",false).put("recorded",true).put("workNote",Json.text(work,"shareNote")));
+            }
+            return Json.obj("date", day.toString(), "editable", !day.isBefore(today), "canRecord", !day.isAfter(today), "version", plan.path("version").asInt(), "cards", cards);
         }).toList();
+    }
+    synchronized ObjectNode placeBoardCandidate(JsonNode input) {
+        LocalDate date = LocalDate.parse(Json.required(input, "date"));
+        if (date.isBefore(time.today())) throw new IllegalArgumentException("오늘 이후 날짜에 계획을 배치하세요.");
+        String proposal = Json.text(input, "proposalId");
+        if (proposal.isBlank()) return planItem(Json.obj("date", date.toString(), "id", Json.required(input,"taskId")));
+        ObjectNode[] result = new ObjectNode[1];
+        store.transaction(() -> result[0] = acceptFollowup(Json.obj("date", date.toString(), "id", proposal)));
+        return result[0];
     }
     synchronized ObjectNode placeBoardCard(JsonNode input) {
         LocalDate from = LocalDate.parse(Json.required(input, "from")), to = LocalDate.parse(Json.required(input, "to"));
@@ -307,7 +324,8 @@ final class WorkService {
         ObjectNode task = requiredTask(Json.required(input, "taskId"));
         String id = Json.text(task, "id"), before = Json.text(input, "beforeId");
         ObjectNode source = currentPlan(from), target = currentPlan(to);
-        if (source.path("version").asInt() != input.path("fromVersion").asInt(-1) || target.path("version").asInt() != input.path("toVersion").asInt(-1))
+        boolean copyToDate = input.path("copy").asBoolean() && !from.equals(to) && !input.has("toVersion") && before.isBlank();
+        if (source.path("version").asInt() != input.path("fromVersion").asInt(-1) || (!copyToDate && target.path("version").asInt() != input.path("toVersion").asInt(-1)))
             throw new IllegalArgumentException("다른 곳에서 계획이 바뀌었습니다. 최신 보드에서 다시 시도하세요.");
         List<String> sourceIds = new ArrayList<>();
         for (JsonNode value : source.path("taskIds")) sourceIds.add(value.asText());
@@ -351,13 +369,30 @@ final class WorkService {
         ObjectNode saved=ids.size()==before ? current : plan(Json.obj("date",date.toString(),"taskIds",ids,"sort",current.path("sort").asText("manual")));
         return Json.obj("added",ids.size()-before,"plan",saved);
     }
-    ObjectNode dailyNote(JsonNode input) {
+    synchronized ObjectNode dailyNote(JsonNode input) {
         String date = day(input);
         ObjectNode old = store.get("daily", date);
         ObjectNode row = old == null ? Json.obj("id", date, "date", date) : old.deepCopy();
         for (String field : List.of("text", "problems", "help", "decisions")) if (input.has(field)) row.put(field, Json.text(input, field));
         stamp(row);
         return store.put("daily", row);
+    }
+    synchronized ObjectNode planNote(JsonNode input) {
+        String date = day(input);
+        String taskId = new TaskIdentity(store).resolve(Json.required(input, "taskId"));
+        if (planned(LocalDate.parse(date)).stream().noneMatch(task -> taskId.equals(Json.text(task, "id"))))
+            throw new IllegalArgumentException("이 날짜의 할 일에서 업무를 찾지 못했습니다.");
+        if (!input.path("text").isTextual()) throw new IllegalArgumentException("공유 메모를 입력하세요.");
+        String text = Json.text(input, "text");
+        if (text.length() > 2000) throw new IllegalArgumentException("공유 메모는 2,000자까지 작성할 수 있습니다.");
+        ObjectNode row = store.get("daily", date);
+        if (row == null) row = Json.obj("id", date, "date", date);
+        ObjectNode notes = planNotes(row);
+        if (text.isBlank()) notes.remove(taskId); else notes.put(taskId, text);
+        row.set("planNotes", notes);
+        stamp(row);
+        store.put("daily", row);
+        return Json.obj("date", date, "taskId", taskId, "text", text);
     }
     ObjectNode planNotes(ObjectNode daily) {
         ObjectNode notes = Json.object();
@@ -449,7 +484,7 @@ final class WorkService {
     synchronized ObjectNode dismissFollowup(JsonNode input) {
         ObjectNode row=store.get("followup",Json.required(input,"id"));
         if(row==null||row.hasNonNull("acceptedTaskId"))throw new IllegalArgumentException("아직 등록하지 않은 제안만 제외할 수 있습니다.");
-        row.put("dismissed",true);return store.put("followup",row);
+        row.put("dismissed",input.path("dismissed").asBoolean(true));return store.put("followup",row);
     }
     synchronized ObjectNode linkWork(JsonNode input) {
         LocalDate date = LocalDate.parse(Json.required(input, "date"));
@@ -495,16 +530,40 @@ final class WorkService {
                 Json.obj("id", "due", "title", "마감이 다가오는 일", "description", "오늘부터 7일 이내에 마감되는 업무입니다.", "tasks", due),
                 Json.obj("id", "priority", "title", "중요도/긴급도가 높은 일", "description", "중요하거나 긴급하다고 직접 표시한 업무입니다.", "tasks", priority));
     }
-    ObjectNode state(LocalDate date) {
+    private List<ObjectNode> boardFollowups(ObjectNode digest) {
+        Set<String> inReview = new HashSet<>();
+        for (JsonNode pr : digest.path("prs")) if (!pr.path("reviewed").asBoolean())
+            pr.path("suggestions").forEach(proposal -> inReview.add(Json.text(proposal,"id")));
+        Map<String,List<String>> scheduled = new HashMap<>();
+        for (ObjectNode plan : store.list("plan")) {
+            String day = Json.text(plan,"date");
+            if (day.compareTo(time.today().toString()) >= 0)
+                plan.path("taskIds").forEach(id -> scheduled.computeIfAbsent(id.asText(), unused -> new ArrayList<>()).add(day));
+        }
+        return store.list("followup").stream().filter(row -> !row.path("dismissed").asBoolean()
+                && row.hasNonNull("sourceDraftResultId") && Json.text(row,"kind").equals("followup") && !inReview.contains(Json.text(row,"id")))
+                .filter(row -> {
+                    String id = Json.text(row,"acceptedTaskId");
+                    ObjectNode task = id.isBlank() ? null : store.get("task",id);
+                    return task == null || (!task.path("hidden").asBoolean() && !status(Json.text(task,"status")).equals("done"));
+                }).map(row -> {
+                    row.set("scheduledDates",Json.MAPPER.valueToTree(scheduled.getOrDefault(Json.text(row,"acceptedTaskId"),List.of()).stream().sorted().toList()));
+                    return row.put("title",DraftResults.followupTitle(row));
+                }).toList();
+    }
+    ObjectNode state(LocalDate date) { return state(date, date); }
+    ObjectNode state(LocalDate date, LocalDate boardDate) {
         LocalDate monday = time.monday(date);
         ObjectNode daily = store.get("daily", date.toString());
         ObjectNode plan = currentPlan(date);
         WorkLedger ledger = new WorkLedger(this);
         LocalDate previous = new Reports(this).previousWorkDate(date);
+        LocalDate boardPrevious = boardDate.equals(time.today()) && !boardDate.equals(date) ? new Reports(this).previousWorkDate(boardDate) : previous;
+        ObjectNode digest = DraftResults.state(this,date);
         return Json.obj("date", date.toString(), "timezone", KoreaTime.ZONE.toString(), "now", time.now().toString(),
-                "tasks", tasks(), "plan", planned(date), "board", planBoard(date, previous, ledger), "planSaved", store.get("plan", date.toString()) != null, "planVersion", plan.path("version").asInt(), "planSort", plan.path("sort").asText("manual"), "yesterdayCompleted", completed(date.minusDays(1)),
+                "tasks", tasks(), "plan", planned(date), "board", planBoard(boardDate, boardPrevious, ledger), "boardWeek", time.monday(boardDate).toString(), "boardFollowups", boardFollowups(digest), "planSaved", store.get("plan", date.toString()) != null, "planVersion", plan.path("version").asInt(), "planSort", plan.path("sort").asText("manual"), "yesterdayCompleted", completed(date.minusDays(1)),
                 "hiddenTasks", allTasks().stream().filter(n -> n.path("hidden").asBoolean()).toList(), "todayGroups", todayGroups(date),
-                "draftDigest", DraftResults.state(this,date),
+                "draftDigest", digest,
                 "taskAliases", store.list("taskAlias"), "taskMergeConflicts", store.list("taskMergeConflict"), "todayWork", ledger.reviewRows(date), "previousWorkDate", previous.toString(), "previousWork", ledger.reviewRows(previous), "carryover", ledger.carryover(date),
                 "worklogCandidates", java.util.stream.IntStream.range(0, 7).boxed().flatMap(i -> ledger.reviewRows(monday.plusDays(i)).stream())
                         .filter(row -> row.path("inFinalPlan").asBoolean() || row.path("performed").asBoolean() || row.path("confirmed").asBoolean()).toList(),
@@ -512,7 +571,8 @@ final class WorkService {
                 "activityGroups", ledger.worklogEvidence(monday, monday.plusDays(6)), "followups", store.list("followup").stream().filter(n -> (Json.text(n,"kind").equals("followup") || Json.text(n, "date").equals(date.toString())) && !n.hasNonNull("acceptedTaskId") && !n.path("dismissed").asBoolean()).map(n -> n.put("title", DraftResults.followupTitle(n))).toList(),
                 "worklogs", store.list("worklog").stream().filter(n -> Json.text(n, "date").compareTo(monday.toString()) >= 0 && Json.text(n, "date").compareTo(monday.plusDays(6).toString()) <= 0).toList(),
                 "registeredWorklogs", registeredWorklogs(monday, monday.plusDays(6)), "worklogFavorites", store.list("worklogFavorite"), "recentWorklogIssues", recentWorklogIssues(),
-                "dailyNote", daily == null ? "" : Json.text(daily, "text"), "dailyDetails", daily == null ? Json.object() : daily, "jobs", store.list("job"),
+                "dailyNote", daily == null ? "" : Json.text(daily, "text"), "dailyDetails", daily == null ? Json.object() : daily,
+                "planNotes", planNotes(daily), "jobs", store.list("job"),
                 "jiraIssues", store.list("issue"), "sync", store.list("sync"));
     }
     synchronized ObjectNode worklogFavorite(JsonNode input) throws Exception {

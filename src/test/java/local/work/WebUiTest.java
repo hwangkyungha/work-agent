@@ -103,6 +103,15 @@ class WebUiTest {
                     for(JsonNode id:payload.path("taskIds")) for(JsonNode task:state.path("tasks")) if(id.asText().equals(Json.text(task,"id")) && plan.findValuesAsText("id").stream().noneMatch(value->value.equals(id.asText()))) plan.add(task);
                     content=Json.write(Json.obj("added",plan.size()-before));
                 }
+                case "/api/plan/note" -> {
+                    JsonNode payload=Json.read(route.request().postData());
+                    assertEquals(Json.text(state,"date"),Json.text(payload,"date"));
+                    if(!state.has("planNotes"))state.set("planNotes",Json.object());
+                    ObjectNode notes=(ObjectNode)state.path("planNotes");
+                    String taskId=Json.text(payload,"taskId"), text=Json.text(payload,"text");
+                    if(text.isBlank())notes.remove(taskId);else notes.put(taskId,text);
+                    content=Json.write(payload);
+                }
                 case "/api/meetings" -> {
                     JsonNode payload=Json.read(route.request().postData());calendarSaves.add(payload);
                     if(calendarSaveFails){route.fulfill(new Route.FulfillOptions().setStatus(502).setContentType("application/json").setBody(Json.write(Json.obj("error","Google 캘린더 연결 오류"))));return;}
@@ -137,7 +146,15 @@ class WebUiTest {
                         if(body.has("outcome"))for(JsonNode row:state.path("worklogCandidates"))if(day.equals(Json.text(row,"date"))&&workId.equals(Json.text(row,"workId")))((ObjectNode)row).put("outcome",outcome);
                     }
                 }
-                case "/api/followups/dismiss" -> { String id=Json.required(Json.read(route.request().postData()),"id");ArrayNode remaining=Json.MAPPER.createArrayNode();for(JsonNode row:state.path("followups"))if(!id.equals(Json.text(row,"id")))remaining.add(row);state.set("followups",remaining);for(JsonNode pr:state.path("draftDigest").path("prs"))for(JsonNode proposal:pr.path("suggestions"))if(id.equals(Json.text(proposal,"id")))((ObjectNode)proposal).put("dismissed",true); }
+                case "/api/followups/dismiss" -> {
+                    JsonNode body=Json.read(route.request().postData());
+                    String id=Json.required(body,"id");
+                    for(JsonNode item:state.path("boardProposals"))if(id.equals(Json.text(item,"id")))((ObjectNode)item).put("dismissed",body.path("dismissed").asBoolean(true));
+                    List<JsonNode> visible=new ArrayList<>();
+                    for(JsonNode item:state.path("boardProposals"))if(!item.path("dismissed").asBoolean())visible.add(item);
+                    state.set("boardFollowups",Json.MAPPER.valueToTree(visible));
+                    for(JsonNode pr:state.path("draftDigest").path("prs"))for(JsonNode proposal:pr.path("suggestions"))if(id.equals(Json.text(proposal,"id")))((ObjectNode)proposal).put("dismissed",body.path("dismissed").asBoolean(true));
+                }
                 case "/api/followups/accept" -> {
                     String id=Json.required(Json.read(route.request().postData()),"id");acceptedFollowups.add(id);
                     ObjectNode accepted=task("accepted","","Draft PR 검토");((ArrayNode)state.path("tasks")).add(accepted);((ArrayNode)state.path("plan")).add(accepted);
@@ -315,6 +332,31 @@ class WebUiTest {
             }
         }
     }
+    @Test void todayTaskSharingNoteCanBeWrittenEditedAndCleared() {
+        Locator action = page.locator("[data-plan-note='local']");
+        assertEquals(0,page.locator("[data-open='daily']").count());
+        action.click();
+        Locator note = page.locator("#plan-note-text");
+        note.fill("샘플 분석 완료\n실행 권한 확인 요청");
+        page.locator("#plan-note-form [type='submit']").click();
+        Locator preview = page.locator("[data-today-id='local'] .today-sharing p");
+        preview.waitFor();
+        assertEquals("샘플 분석 완료\n실행 권한 확인 요청",preview.textContent());
+        page.reload();
+        action.click();
+        assertEquals("샘플 분석 완료\n실행 권한 확인 요청",note.inputValue());
+        note.fill("");
+        page.locator("#plan-note-form [type='submit']").click();
+        page.waitForCondition(()->!preview.isVisible()&&action.textContent().equals("공유 메모 작성"));
+    }
+    @Test void carryoverAndRecentWorkShareOneCandidateGroup() {
+        state.set("carryover",Json.MAPPER.valueToTree(List.of(Json.obj("taskId","local","title","이전 업무","date","2026-11-05","reason","이전 계획의 남은 업무"))));
+        state.set("todayGroups",Json.MAPPER.valueToTree(List.of(Json.obj("id","recent","title","최근 진행 작업","description","최근에 진행한 업무","tasks",List.of()))));
+        page.reload();
+        assertEquals(4,page.locator("[data-board-group]").count());
+        assertEquals("true",page.locator("[data-board-group='recent']").getAttribute("aria-pressed"));
+        assertTrue(page.locator(".board-candidate").textContent().contains("이전 계획의 남은 업무"));
+    }
     void refreshPlan() {
         ArrayNode plan = Json.MAPPER.createArrayNode();
         for (JsonNode old : state.path("plan")) for (JsonNode task : state.path("tasks")) if (Json.text(old, "id").equals(Json.text(task, "id"))) plan.add(task);
@@ -429,14 +471,11 @@ class WebUiTest {
         page.onDialog(Dialog::dismiss); page.locator("[data-hide-task='local']").click();
         assertTrue(removed.isEmpty()); assertEquals(1, page.locator("[data-hide-task='local']").count());
     }
-    @Test void jiraHideDoesNotAskToDeleteAndDailyNoteFormHasOptionalSections() {
+    @Test void jiraHideDoesNotAskToDelete() {
         page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("전체 할 일").setExact(true)).click();
         page.locator(".task-menu").nth(1).locator("summary").click();
         page.locator("[data-hide-task='jira:CT-42']").click(); page.waitForCondition(() -> removed.size() == 1);
         assertEquals("jira:CT-42", removed.getFirst().path("taskIds").get(0).asText());
-        page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("오늘").setExact(true)).click();
-        page.locator("[data-open='daily']").click();
-        for (String name : List.of("problems", "help", "decisions", "text")) assertEquals(1, page.locator("#record-form textarea[name='" + name + "']:not([required])").count());
     }
     @Test void groupsShowPrecedenceAndTodayContainsOnlyChosenTasks() {
         structuredTasks();
@@ -685,6 +724,64 @@ class WebUiTest {
         page.waitForCondition(()->updates.size()==2);
         assertEquals(to,Json.text(updates.getLast(),"date"));
         assertEquals("CT-99",Json.text(updates.getLast(),"jiraKey"));
+    }
+    @Test void boardWeekNavigationAndCandidateDropDoNotChangeBriefingDate() {
+        String today=Json.text(state,"date"),future="2026-11-09";
+        ObjectNode current=state.deepCopy(),next=state.deepCopy(),last=state.deepCopy();
+        current.put("boardWeek","2026-11-02").set("board",Json.MAPPER.valueToTree(List.of(Json.obj("date",today,"editable",true,"cards",List.of()))));
+        last.put("boardWeek","2026-10-26").set("board",Json.MAPPER.valueToTree(List.of(Json.obj("date","2026-10-26","editable",false,"cards",List.of()))));
+        next.put("boardWeek",future).set("board",Json.MAPPER.valueToTree(List.of(Json.obj("date",future,"editable",true,"cards",List.of()))));
+        next.set("boardFollowups",Json.MAPPER.valueToTree(List.of(Json.obj("id","candidate","title","후속 확인","reason","PR의 근거"))));
+        page.route("**/api/state**",route->{
+            String url=route.request().url();
+            ObjectNode active=url.contains("boardDate="+future)?next:url.contains("boardDate=2026-10-26")?last:current;
+            route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody(Json.write(active)));
+        });
+        List<JsonNode> placements=new ArrayList<>();
+        page.route("**/api/plan/board/candidate",route->{
+            placements.add(Json.read(route.request().postData()));
+            route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody("{}"));
+        });
+        page.reload();page.locator("[data-board-week='-7']").click();page.locator("[data-board-day='2026-10-26']").waitFor();
+        page.locator("[data-board-week='current']").click();page.locator("[data-board-day='"+today+"']").waitFor();
+        page.locator("[data-board-week='7']").click();Locator target=page.locator("[data-board-day='"+future+"']");target.waitFor();
+        page.locator("[data-board-group='followup']").click();
+        page.locator(".board-candidate-grip[data-board-candidate='candidate']").dragTo(target);
+        page.waitForCondition(()->placements.size()==1);
+        assertEquals("candidate",Json.text(placements.getFirst(),"proposalId"));
+        assertEquals(future,Json.text(placements.getFirst(),"date"));
+        page.waitForRequest(r->r.url().contains("kind=briefing")&&r.url().contains("date="+today),()->page.locator("[data-report='briefing']").click());
+        assertEquals(0,page.locator("[data-report='daily']").count());
+    }
+    @Test void boardEditorSavesDateSpecificMemoAndOutcomeSeparatelyFromJira() {
+        String date="2026-11-05",id="jira:CT-42";
+        state.put("previousWorkDate",date);
+        ObjectNode card=task(id,"CT-42","보고서 검토").put("planned",true).put("workId",id).put("taskId",id).put("recorded",true).put("outcome","progress").put("workNote","이전 메모");
+        state.set("board",Json.MAPPER.valueToTree(List.of(Json.obj("date",date,"editable",false,"canRecord",true,"cards",List.of(card)))));
+        page.reload();page.locator("[data-board-open='"+id+"']").click();
+        assertEquals("이전 메모",page.locator("#board-work-note").inputValue());
+        page.locator("#board-work-note").fill("검토 결과 공유");
+        page.locator("#board-outcome").selectOption("done");
+        page.locator("#board-work-form [type=submit]").click();
+        page.waitForCondition(()->workDayUpdates.size()==1&&!page.locator("#modal").isVisible());
+        assertEquals(date,Json.text(workDayUpdates.getFirst(),"date"));
+        assertEquals("done",Json.text(workDayUpdates.getFirst(),"outcome"));
+        assertEquals("검토 결과 공유",Json.text(workDayUpdates.getFirst(),"shareNote"));
+        assertTrue(statusUpdates.isEmpty());
+        page.locator("[data-board-open='"+id+"']").click();
+        page.locator(".board-editor-section>details>summary").click();
+        page.locator("#field-workGroup").fill("보고서 묶음");
+        page.locator("#board-structure-form .predecessor-picker>summary").click();
+        page.locator("#board-structure-form input[name=predecessorIds][value=local]").check();
+        page.locator("#board-structure-form [type=submit]").click();
+        page.waitForCondition(()->updates.size()==1&&!page.locator("#modal").isVisible());
+        assertEquals("보고서 묶음",Json.text(updates.getFirst(),"workGroup"));
+        assertEquals("local",updates.getFirst().path("predecessorIds").get(0).asText());
+        page.locator("[data-board-open='"+id+"']").click();
+        page.locator("#board-card-editor [data-open-status]").click();
+        page.locator("#status-choice").selectOption("31");
+        page.waitForCondition(()->statusUpdates.size()==1);
+        assertEquals("31",Json.text(statusUpdates.getFirst(),"transitionId"));
     }
     @Test void exactIssueQueryNeverSelectsAKeyWithTheSamePrefix() {
         ((ArrayNode)state.path("tasks")).add(task("similar","CT-980","비슷한 이슈 번호"));
@@ -941,12 +1038,12 @@ class WebUiTest {
                 Json.obj("id","recent","title","최근 진행 작업","description","최근 작업한 업무입니다","tasks",List.of(state.path("tasks").get(1))),
                 Json.obj("id","due","title","마감이 다가오는 일","description","일주일 안에 마감되는 업무입니다","tasks",List.of()))));
         page.reload();
-        Locator recent=page.locator("[data-candidate-group='recent']"),empty=page.locator("[data-candidate-group='due']");
-        assertTrue((Boolean)recent.evaluate("el=>el.open"));assertFalse((Boolean)empty.evaluate("el=>el.open"));
-        recent.locator(":scope>summary").click();empty.locator(":scope>summary").click();
+        Locator recent=page.locator("[data-board-group='recent']"),empty=page.locator("[data-board-group='due']");
+        assertEquals("true",recent.getAttribute("aria-pressed"));assertEquals("false",empty.getAttribute("aria-pressed"));
+        empty.click();
         page.locator("[data-today-status='all']").click();
-        assertFalse((Boolean)recent.evaluate("el=>el.open"));assertTrue((Boolean)empty.evaluate("el=>el.open"));
-        assertTrue(empty.locator(".candidate-description").isVisible());
+        assertEquals("false",recent.getAttribute("aria-pressed"));assertEquals("true",empty.getAttribute("aria-pressed"));
+        assertTrue(page.locator(".candidate-empty").isVisible());
         page.locator("[data-view='worklog']").click();
         assertFalse(page.locator(".worklog-combined").isVisible());
         assertTrue(page.locator("#duration-total").isVisible());assertEquals("0h",page.locator("#duration-total").textContent());
@@ -1018,7 +1115,7 @@ class WebUiTest {
     }
     @Test void carryoverIncludesJiraLinksAndRecentWorkDate() {
         state.set("carryover",Json.MAPPER.valueToTree(List.of(Json.obj("taskId","jira:CT-42","title","다시 볼 업무","jiraKey","CT-42","issueUrl","https://example.atlassian.net/browse/CT-42","date","2026-11-05","reason","진행한 업무입니다."))));
-        page.reload();page.locator(".carryover-row a").waitFor();assertEquals("https://example.atlassian.net/browse/CT-42",page.locator(".carryover-row a").getAttribute("href"));assertTrue(page.locator(".carryover-row").textContent().contains("2026-11-05"));
+        page.reload();page.locator(".board-candidate a").waitFor();assertEquals("https://example.atlassian.net/browse/CT-42",page.locator(".board-candidate a").getAttribute("href"));assertTrue(page.locator(".board-candidate").textContent().contains("2026-11-05"));
     }
     @Test void aPreviouslyCheckedSessionPrefillsTheSuggestedExistingTaskWhenLinking() {
         state.put("previousWorkDate","2026-11-05");state.set("previousWork",Json.MAPPER.valueToTree(List.of(Json.obj("workId","session:claude:legacy","title","CT-42 이전 작업명","jiraKey","CT-42","suggestedTaskId","jira:CT-42","outcome","progress","confirmed",true))));
@@ -1036,11 +1133,15 @@ class WebUiTest {
         assertTrue(page.locator("#post-worklog").isDisabled());
     }
     @Test void followupsRemainAfterPrReviewAndCanBeExcludedFromTheCombinedSection() {
-        state.set("followups",Json.MAPPER.valueToTree(List.of(Json.obj("id","remaining","kind","followup","sourceDraftResultId","reviewed-pr","sourcePrUrl","https://bitbucket.org/team/repo/pull-requests/1","title","검토 뒤 남은 배포 문서","reason","PR에서 다음 작업으로 확인했습니다."))));
-        page.reload();Locator remaining=page.locator(".draft-followups>summary");remaining.waitFor();
-        assertEquals("남은 후속 작업 1건",remaining.innerText());
-        assertFalse(page.locator("[data-accept-followup='remaining']").isVisible());remaining.click();
-        page.locator("[data-dismiss-followup='remaining']").click();page.waitForCondition(()->page.locator("[data-accept-followup='remaining']").count()==0);
+        var proposals=List.of(Json.obj("id","remaining","kind","followup","sourceDraftResultId","reviewed-pr","sourcePrUrl","https://bitbucket.org/team/repo/pull-requests/1","title","검토 뒤 남은 배포 문서","reason","PR에서 다음 작업으로 확인했습니다."));
+        state.set("boardProposals",Json.MAPPER.valueToTree(proposals));state.set("boardFollowups",Json.MAPPER.valueToTree(proposals));
+        page.reload();page.locator("[data-board-group='followup']").click();
+        Locator card=page.locator("article[data-board-candidate='remaining']");
+        assertFalse(card.locator(".proposal-evidence p").isVisible());
+        card.locator(".proposal-evidence summary").click();assertTrue(card.locator(".proposal-evidence p").isVisible());
+        card.locator(".task-menu summary").click();
+        page.locator("[data-dismiss-followup='remaining']").click();page.waitForCondition(()->card.count()==0);
+        page.locator("[data-restore-followup='remaining']").click();card.waitFor();
     }
     @Test void longTaskOptionsCannotOverflowTheLinkingDialogAndSearchUsesFullWidthControls() throws Exception {
         ((ArrayNode)state.path("tasks")).add(task("long","CT-99","긴 업무 제목 "+"VeryLongUnbrokenIssueTitle".repeat(25)));
@@ -1092,11 +1193,13 @@ class WebUiTest {
         state.set("todayWork",Json.MAPPER.valueToTree(List.of(Json.obj("workId","local","taskId","local","title","오늘 수행","planned",true,"outcome","unconfirmed"))));
         state.set("previousWork",Json.MAPPER.valueToTree(List.of(Json.obj("workId","local","taskId","local","title","어제 수행","planned",true,"outcome","progress"))));
         otherWorkDays.put("2026-11-04",List.of(Json.obj("workId","older","title","날짜 지정 업무","outcome","progress")));
+        ObjectNode card=task("local","","오늘 수행").put("planned",true).put("canCopy",true).put("workId","local").put("outcome","unconfirmed");
+        state.set("board",Json.MAPPER.valueToTree(List.of(Json.obj("date","2026-11-06","editable",true,"canRecord",true,"cards",List.of(card)))));
         page.reload();assertFalse((Boolean)page.locator(".work-reconciliation").evaluate("el=>el.open"));
         assertEquals("수행 기록",page.locator(".work-reconciliation>summary strong").innerText());
-        assertTrue(page.locator("#today-list").boundingBox().y<page.locator(".work-reconciliation").boundingBox().y);
-        assertTrue(page.locator("#today-list .today-task").first().boundingBox().y<700);
-        page.setViewportSize(390,844);assertTrue(page.locator("#today-list .today-task").first().boundingBox().y<844);assertTrue((Boolean)page.evaluate("document.documentElement.scrollWidth<=innerWidth"));
+        assertTrue(page.locator(".plan-board").boundingBox().y<page.locator(".work-reconciliation").boundingBox().y);
+        assertTrue(page.locator(".plan-board-card").boundingBox().y<700);
+        page.setViewportSize(390,844);assertTrue(page.locator(".plan-board-card").boundingBox().y<844);assertTrue((Boolean)page.evaluate("document.documentElement.scrollWidth<=innerWidth"));
         page.setViewportSize(1440,1000);page.locator(".review-summary").click();
         assertEquals("계획에 없던 일 기록",page.locator("#add-previous-work").innerText());
         page.locator("[data-work-outcome='local']").selectOption("done");page.waitForCondition(()->workDayUpdates.size()==1);

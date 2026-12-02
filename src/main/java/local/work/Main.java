@@ -122,7 +122,7 @@ public final class Main {
                 LocalDate date = query.containsKey("date") ? LocalDate.parse(query.get("date")) : time.today();
                 if (method.equals("GET")) {
                     switch (path) {
-                        case "/api/state" -> json(exchange, 200, service.state(date));
+                        case "/api/state" -> json(exchange, 200, service.state(date, query.containsKey("boardDate") ? LocalDate.parse(query.get("boardDate")) : date));
                         case "/api/work-days/candidates" -> json(exchange, 200, new WorkLedger(service).activityCandidates(date));
                         case "/api/work-days" -> json(exchange, 200, new WorkLedger(service).reviewRows(date));
                         case "/api/team" -> json(exchange, 200, service.team());
@@ -184,8 +184,10 @@ public final class Main {
                         case "/api/work-days/add" -> new WorkLedger(service).add(body);
                         case "/api/work-links" -> service.linkWork(body);
                         case "/api/plan" -> service.plan(body);
+                        case "/api/plan/note" -> service.planNote(body);
                         case "/api/plan/item" -> service.planItem(body);
                         case "/api/plan/board" -> service.placeBoardCard(body);
+                        case "/api/plan/board/candidate" -> service.placeBoardCandidate(body);
                         case "/api/followups" -> agent.suggestFollowups(date);
                         case "/api/plan/items" -> service.planItems(body);
                         case "/api/followups/accept" -> service.acceptFollowup(body);

@@ -92,6 +92,24 @@ class PlanningTest {
                 "fromVersion",service.currentPlan(LocalDate.parse(from)).path("version").asInt(),
                 "toVersion",service.currentPlan(LocalDate.parse(to)).path("version").asInt());
     }
+    @Test void boardWeekAndProposedFollowupsUseTheSelectedDateWithoutChangingToday() {
+        String today="2026-11-06", next="2026-11-09", later="2026-11-10";
+        String task=add("다음 주 계획");
+        store.put("followup",Json.obj("id","proposal","kind","followup","title","후속 확인","reason","PR에 남은 확인",
+                "sourceDraftResultId","reviewed-pr","sourcePrUrl","https://bitbucket.org/team/repo/pull-requests/12"));
+        assertThrows(IllegalArgumentException.class,()->service.placeBoardCandidate(Json.obj("date","2026-11-05","taskId",task)));
+        service.placeBoardCandidate(Json.obj("date",next,"taskId",task));
+        ObjectNode accepted=service.placeBoardCandidate(Json.obj("date",next,"proposalId","proposal"));
+        String acceptedId=Json.text(accepted,"id");
+        assertEquals(acceptedId,Json.text(service.placeBoardCandidate(Json.obj("date",later,"proposalId","proposal")),"id"));
+        assertTrue(ids().isEmpty());
+        ObjectNode state=service.state(LocalDate.parse(today),LocalDate.parse(next));
+        assertEquals(today,Json.text(state,"date"));
+        assertEquals(next,Json.text(state,"boardWeek"));
+        assertEquals(next,Json.text(state.path("board").get(0),"date"));
+        assertEquals(2,state.path("board").get(0).path("cards").size());
+        assertEquals(Json.MAPPER.valueToTree(List.of(next,later)),state.path("boardFollowups").get(0).path("scheduledDates"));
+    }
     @Test void quickAddAndFollowupAcceptanceAreIdempotentWithoutReopeningOriginalIssue() throws Exception {
         String original=add("기능 구현");service.changeStatus(Json.obj("id",original,"status","done"));
         service=at("2026-11-07T01:00:00Z");
