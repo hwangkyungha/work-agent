@@ -66,6 +66,32 @@ class PlanningTest {
         assertEquals(Json.write(log),Json.write(store.get("worklog","2026-11-06")));assertTrue(store.list("activity").isEmpty());assertTrue(ids().isEmpty());
         assertEquals(1,service.completed(service.time.today()).size());assertEquals("done",Json.text(store.list("taskChange").getFirst(),"to"));
     }
+    @Test void boardMovesOnlyUnstartedPlansAndPreservesPastWorkAndDrafts() {
+        String unstarted=add("옮길 업무"), performed=add("진행 중인 업무"), draft=add("초안이 있는 업무"), past=add("이전 근무일 업무");
+        String today="2026-11-06", next="2026-11-09", previous="2026-11-05";
+        service.plan(Json.obj("date",today,"taskIds",List.of(unstarted,performed,draft)));
+        service.plan(Json.obj("date",previous,"taskIds",List.of(past)));
+        WorkLedger ledger=new WorkLedger(service);
+        ObjectNode work=ledger.record(Json.obj("date",today,"workId",performed,"outcome","progress","shareNote","진행 중 메모"));
+        ObjectNode log=service.saveWorklog(Json.obj("date",today,"items",List.of(Json.obj("workId",draft,"title","초안이 있는 업무","duration","2h"))));
+        assertEquals("move",Json.text(service.placeBoardCard(boardEdit(unstarted,today,next,false)),"action"));
+        assertEquals(List.of(performed,draft),ids());
+        assertThrows(IllegalArgumentException.class,()->service.placeBoardCard(Json.obj("from",today,"to",next,"taskId",performed,"fromVersion",1,"toVersion",0)));
+        for(String id:List.of(performed,draft)) assertEquals("copy",Json.text(service.placeBoardCard(boardEdit(id,today,next,false)),"action"));
+        assertEquals("copy",Json.text(service.placeBoardCard(boardEdit(past,previous,next,false)),"action"));
+        assertEquals(List.of(performed,draft),ids());
+        assertEquals(List.of(past),service.planned(LocalDate.parse(previous)).stream().map(task->Json.text(task,"id")).toList());
+        assertEquals("duplicate",Json.text(service.placeBoardCard(boardEdit(performed,today,next,true)),"action"));
+        assertEquals(work,store.get("workDay",today+":"+performed));
+        assertEquals(Json.write(log),Json.write(store.get("worklog",today)));
+        assertNull(store.get("workDay",next+":"+performed));
+        assertEquals(0,store.list("activity").size());
+    }
+    private ObjectNode boardEdit(String id,String from,String to,boolean copy) {
+        return Json.obj("taskId",id,"from",from,"to",to,"copy",copy,
+                "fromVersion",service.currentPlan(LocalDate.parse(from)).path("version").asInt(),
+                "toVersion",service.currentPlan(LocalDate.parse(to)).path("version").asInt());
+    }
     @Test void quickAddAndFollowupAcceptanceAreIdempotentWithoutReopeningOriginalIssue() throws Exception {
         String original=add("기능 구현");service.changeStatus(Json.obj("id",original,"status","done"));
         service=at("2026-11-07T01:00:00Z");

@@ -185,6 +185,7 @@ public final class Main {
                         case "/api/work-links" -> service.linkWork(body);
                         case "/api/plan" -> service.plan(body);
                         case "/api/plan/item" -> service.planItem(body);
+                        case "/api/plan/board" -> service.placeBoardCard(body);
                         case "/api/followups" -> agent.suggestFollowups(date);
                         case "/api/plan/items" -> service.planItems(body);
                         case "/api/followups/accept" -> service.acceptFollowup(body);

@@ -650,6 +650,54 @@ class WebUiTest {
         page.reload(); page.locator("[data-view='worklog']").click();
         assertEquals("1h", page.locator(".log-duration").inputValue()); assertTrue(page.locator(".log-duration").isDisabled());assertFalse(page.locator(".worklog-input-row[data-state='posted']").isVisible());
     }
+    @Test void boardDragAndBlankDayAddUseTheTargetDate() {
+        String from=Json.text(state,"date"),to="2026-11-09";
+        ObjectNode card=Json.obj("id","local","title","이동할 업무","planned",true,"canCopy",true,"movable",true,"outcome","unconfirmed");
+        state.set("board",Json.MAPPER.valueToTree(List.of(
+                Json.obj("date",from,"editable",true,"version",2,"cards",List.of(card)),
+                Json.obj("date",to,"editable",true,"version",3,"cards",List.of()))));
+        List<JsonNode> placements=new ArrayList<>();
+        page.route("**/api/plan/board",route->{
+            placements.add(Json.read(route.request().postData()));
+            route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody("{\"action\":\"copy\"}"));
+        });
+        page.reload();
+        Locator destination=page.locator("[data-board-day='"+to+"']");
+        page.keyboard().down("Control");
+        page.locator("[data-board-card='local']").dragTo(destination);
+        page.keyboard().up("Control");
+        page.waitForCondition(()->placements.size()==1);
+        assertTrue(placements.getFirst().path("copy").asBoolean());
+        assertEquals(from,Json.text(placements.getFirst(),"from"));
+        assertEquals(to,Json.text(placements.getFirst(),"to"));
+        assertEquals(3,placements.getFirst().path("toVersion").asInt());
+        destination.locator(".plan-board-add").click();
+        page.locator("#board-task-title").fill("직접 적은 업무");
+        page.locator("#board-new-task [type=submit]").click();
+        page.waitForCondition(()->updates.size()==1);
+        assertEquals(to,Json.text(updates.getFirst(),"date"));
+        assertEquals("직접 적은 업무",Json.text(updates.getFirst(),"title"));
+        destination.locator(".plan-board-add").click();
+        page.locator("#today-existing-task-search").fill("CT-99");
+        page.locator("[data-choice='remote:CT-99']").click();
+        assertEquals("CT-99 추가",page.locator("[data-picked-label]").textContent());
+        page.locator("[data-picked-label]").click();
+        page.waitForCondition(()->updates.size()==2);
+        assertEquals(to,Json.text(updates.getLast(),"date"));
+        assertEquals("CT-99",Json.text(updates.getLast(),"jiraKey"));
+    }
+    @Test void exactIssueQueryNeverSelectsAKeyWithTheSamePrefix() {
+        ((ArrayNode)state.path("tasks")).add(task("similar","CT-980","비슷한 이슈 번호"));
+        page.reload();page.locator("#choose-today-issue").click();
+        Locator search=page.locator("#today-existing-task-search");
+        search.fill("CT-98");
+        search.press("Enter");
+        assertTrue(page.locator("[data-picked-label]").isDisabled());
+        assertEquals(0,page.locator("[data-choice='similar']").count());
+        assertTrue(planUpdates.isEmpty());
+        search.fill("CT-980");search.press("Enter");
+        assertEquals("CT-980 추가",page.locator("[data-picked-label]").textContent());
+    }
     @Test void todayCanSearchLocalAndOtherAssigneesJiraIssuesInOnePicker() throws Exception {
         page.locator("#choose-today-issue").click();
         Locator search=page.getByRole(AriaRole.COMBOBOX,new Page.GetByRoleOptions().setName("할 일 또는 Jira 이슈 검색"));
@@ -1083,7 +1131,7 @@ class WebUiTest {
         assertEquals("duplicate",page.locator("#past-work-task").inputValue());assertEquals("CI 보고서 검토",page.locator("#past-work-title").inputValue());assertEquals(0,addedPastWork.size());
         search.fill("없는 업무");assertTrue(page.locator(".task-picker-empty").isVisible());search.press("Escape");assertTrue(page.locator("#modal").isVisible());assertEquals("CT-77 CI 보고서 검토",search.inputValue());
         search.evaluate("el=>{el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));el.value='한글';el.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}));el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'한글'}));}");
-        assertTrue(page.getByRole(AriaRole.OPTION,new Page.GetByRoleOptions().setName("한글 검색 확인").setExact(true)).isVisible());assertEquals("한글",search.inputValue());search.press("Enter");assertEquals("local",page.locator("#past-work-task").inputValue());
+        assertTrue(page.getByRole(AriaRole.OPTION,new Page.GetByRoleOptions().setName("한글 검색 확인").setExact(true)).isVisible());assertEquals("한글",search.inputValue());page.waitForCondition(()->search.getAttribute("aria-activedescendant")!=null);search.press("Enter");assertEquals("local",page.locator("#past-work-task").inputValue());
         page.locator("#past-work-form [type='submit']").click();page.waitForCondition(()->addedPastWork.size()==1);assertEquals("local",Json.text(addedPastWork.getFirst(),"taskId"));
     }
     @Test void linkingSearchPreservesSuggestedTaskAndShowsJiraOnlyForNewWork() throws Exception {
